@@ -277,6 +277,28 @@ export const MODULES: ModuleDef[] = [
       },
     ],
   },
+  {
+    slug: "kapcsolattartok",
+    title: "Kapcsolattartó cég és e-mail",
+    description: "Cégek és a hozzájuk tartozó kapcsolattartói e-mail címek. Ha egy céghez több e-mail is tartozik, közülük egy jelölhető aktívnak - ez automatikusan inaktívra állítja a cég többi e-mail címét.",
+    icon: "Contact",
+    kind: "records",
+    tabs: [
+      {
+        key: "fin_contacts",
+        label: "Kapcsolattartók",
+        singular: "kapcsolattartó",
+        statusField: "active",
+        sortField: "company",
+        fields: [
+          { key: "company", label: "Cég neve", type: "text", required: true },
+          { key: "email", label: "E-mail cím", type: "text", required: true },
+          { key: "active", label: "Állapot", type: "select", defaultValue: "active", options: opt([["active", "Aktív", "emerald"], ["inactive", "Nem aktív", "slate"]]) },
+          { key: "note", label: "Megjegyzés", type: "textarea", hideInList: true },
+        ],
+      },
+    ],
+  },
 ];
 
 export function getModule(slug: string) {

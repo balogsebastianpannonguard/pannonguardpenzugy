@@ -1,5 +1,5 @@
 import { notFound } from "next/navigation";
-import { CalendarRange, Coins, CreditCard, FileSignature, Fuel, Landmark, Wallet } from "lucide-react";
+import { CalendarRange, Coins, Contact, CreditCard, FileSignature, Fuel, Landmark, Wallet } from "lucide-react";
 import { getModule } from "@/lib/modules";
 import ModuleClient from "@/components/ModuleClient";
 import CashClient from "@/components/CashClient";
@@ -8,7 +8,7 @@ import { Eyebrow } from "@/components/ui";
 
 export const dynamic = "force-dynamic";
 
-const ICONS = { CalendarRange, Coins, CreditCard, FileSignature, Fuel, Landmark, Wallet } as const;
+const ICONS = { CalendarRange, Coins, Contact, CreditCard, FileSignature, Fuel, Landmark, Wallet } as const;
 export default async function ModulePage({ params }: { params: Promise<{ module: string }> }) {
   const mod = getModule((await params).module);
   if (!mod) notFound();

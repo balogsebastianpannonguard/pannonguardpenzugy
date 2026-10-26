@@ -47,6 +47,19 @@ async function col(tab: Tab) {
   return (await getMongoDb()).collection(tab.key);
 }
 
+/**
+ * A "Kapcsolattartók" fülön cégenként csak egy e-mail lehet aktív: ha egy
+ * rekordot aktívra állítunk, ugyanannak a cégnek a többi rekordját
+ * inaktívra állítjuk. Csak ezt az egy kollekciót érinti.
+ */
+async function enforceSingleActiveContact(tab: Tab, company: unknown, exceptId: ObjectId) {
+  if (tab.key !== "fin_contacts" || typeof company !== "string" || !company.trim()) return;
+  await (await col(tab)).updateMany(
+    { company, active: "active", _id: { $ne: exceptId } },
+    { $set: { active: "inactive", updatedAt: Date.now() } }
+  );
+}
+
 export async function GET(_req: Request, ctx: Ctx) {
   try {
     if (!(await requireUser())) return unauthorized();
@@ -68,6 +81,7 @@ export async function POST(req: Request, ctx: Ctx) {
     const data = sanitize(tab, await req.json(), false);
     const now = Date.now();
     const r = await (await col(tab)).insertOne({ ...data, createdBy: user.email, createdAt: now, updatedAt: now });
+    if (data.active === "active") await enforceSingleActiveContact(tab, data.company, r.insertedId);
     return NextResponse.json({ ok: true, id: String(r.insertedId) });
   } catch (e) {
     return fail(e, 400);
@@ -83,10 +97,15 @@ export async function PATCH(req: Request, ctx: Ctx) {
     const { id, ...rest } = await req.json();
     if (!id || !ObjectId.isValid(id)) return fail("Hiányzó azonosító.", 400);
     const data = sanitize(tab, rest, true);
+    const oid = new ObjectId(id);
     const r = await (await col(tab)).updateOne(
-      { _id: new ObjectId(id) },
+      { _id: oid },
       { $set: { ...data, updatedBy: user.email, updatedAt: Date.now() } }
     );
+    if (data.active === "active") {
+      const company = data.company ?? (await (await col(tab)).findOne({ _id: oid }))?.company;
+      await enforceSingleActiveContact(tab, company, oid);
+    }
     return NextResponse.json({ ok: r.matchedCount > 0 });
   } catch (e) {
     return fail(e, 400);
