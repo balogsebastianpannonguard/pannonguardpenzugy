@@ -2,59 +2,11 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
-import { ArrowLeft, ChevronRight, RefreshCw, Search } from "lucide-react";
-import { Badge, btnGhost, fmtMoney, inputClass, Modal } from "./ui";
-
-interface Stop {
-  address: string;
-  time?: string;
-  km?: number;
-}
-
-interface Waybill {
-  _id: string;
-  driverId: string;
-  driverName: string;
-  entryDateTime?: string;
-  startDate?: string;
-  deviationStatus?: string;
-  licensePlate?: string;
-  startLocation?: string;
-  startBaseLocation?: string;
-  startTime?: string;
-  startKm?: number;
-  pickupStops?: Stop[];
-  destinationStops?: Stop[];
-  pickupAddresses?: string[];
-  destinationAddresses?: string[];
-  endBaseLocation?: string;
-  endTime?: string;
-  endKm?: number;
-  transportedPassengers?: number;
-  transportedPackages?: number;
-  fareAmount?: number;
-  farePaymentMethod?: string;
-  electronicInvoice?: string;
-  fuelLiters?: number;
-  parkingCardBalance?: number;
-  washCardBalance?: number;
-  adBlue?: string;
-  notes?: string;
-  companyName?: string;
-  bookingCode?: string;
-  createdAt?: number;
-  updatedAt?: number;
-  currency: string;
-  isTest: boolean;
-}
-
-interface Driver {
-  id: string;
-  name: string;
-  driverType: "permanent" | "substitute";
-  /** Be tud lépni a Sofőr appba, tehát tud menetlevelet rögzíteni. */
-  canUseApp: boolean;
-}
+import { ArrowLeft, ChevronRight, Pencil, Plus, RefreshCw, Search } from "lucide-react";
+import { Badge, btnGhost, btnPrimary, fmtMoney, inputClass, Modal } from "./ui";
+import WaybillForm from "./WaybillForm";
+import { JaratlapView, TeljesitesView } from "./WaybillReports";
+import { dateOf, DEFAULT_EUR_RATE, destinationsOf, distanceOf, kmSuspect, paxKmOf, paymentsOf, pickupsOf, scopeOf, VAT, type Driver, type Stop, type Waybill, type WaybillPayload } from "@/lib/waybills";
 
 /** Egy sofőr a hozzá tartozó (szűrt) menetlevelekkel, a legfrissebbel elöl. */
 interface Person {
@@ -64,21 +16,16 @@ interface Person {
   list: Waybill[];
 }
 
+type Payload = WaybillPayload;
+type View = "people" | "jaratlap" | "teljesites";
+
 const card = "rounded-[2rem] border border-white bg-white/70 shadow-[0_8px_30px_rgb(0,0,0,0.04)] backdrop-blur-xl";
 const initialsOf = (name: string) => name.split(/\s+/).map((p) => p[0]).slice(0, 2).join("").toUpperCase();
-
-interface Payload {
-  waybills: Waybill[];
-  drivers: Driver[];
-  generatedAt: number;
-}
 
 /** Ilyen gyakran kérdezzük le újra a menetleveleket, amíg a lap látszik. */
 const REFRESH_MS = 15_000;
 
 const num = (n: number) => n.toLocaleString("hu-HU", { maximumFractionDigits: 1 });
-const unitOf = (currency: string) => (currency === "HUF" ? "Ft" : currency);
-const dateOf = (w: Waybill) => w.startDate || (w.entryDateTime || "").slice(0, 10);
 
 function fmtDate(d: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return d || "–";
@@ -100,43 +47,38 @@ function fmtStamp(ts?: number) {
   return new Date(ts).toLocaleString("hu-HU", { timeZone: "Europe/Budapest", year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
-/** Egy menetlevélen ennél több km már biztosan elírás a km-óra állásban. */
-const MAX_PLAUSIBLE_KM = 3000;
-
-/** Megtett km – csak ha mindkét óraállás megvan és nem ellentmondásos. */
-function distanceOf(w: Waybill): number | null {
-  const a = Number(w.startKm) || 0;
-  const b = Number(w.endKm) || 0;
-  return a > 0 && b >= a && b - a <= MAX_PLAUSIBLE_KM ? b - a : null;
+/** Viteldíj egy menetlevélen: Ft (készpénz + kártya + utalás) és külön az EUR. */
+function fareOf(w: Waybill): string {
+  const p = paymentsOf(w);
+  const huf = p.cashGross + p.cardGross + p.transferGross;
+  const parts = [huf ? fmtMoney(huf) : "", p.eurFee ? fmtMoney(p.eurFee, "EUR") : "", p.unbooked ? fmtMoney(p.unbooked.amount, p.unbooked.currency) : ""].filter(Boolean);
+  return parts.join(" + ") || "–";
 }
 
-/** Mindkét óraállás meg van adva, de ellentmondanak egymásnak (elírás) – a pénzügynek érdemes ránézni. */
-function kmSuspect(w: Waybill): boolean {
-  const a = Number(w.startKm) || 0;
-  const b = Number(w.endKm) || 0;
-  return a > 0 && b > 0 && (b < a || b - a > MAX_PLAUSIBLE_KM);
+/** Fizetési módok egy menetlevélen – megbontott fizetésnél mindegyik összeggel. */
+function methodsOf(w: Waybill): string {
+  const p = paymentsOf(w);
+  const parts: [number, string][] = [[p.cashGross, "Készpénz"], [p.cardGross, "Bankkártya"], [p.transferGross, "Utalás"], [p.eurFee, "EUR"]];
+  const used = parts.filter(([v]) => v > 0);
+  if (used.length <= 1) return used[0]?.[1] || w.farePaymentMethod || "–";
+  return used.map(([v, label]) => `${label}: ${label === "EUR" ? fmtMoney(v, "EUR") : fmtMoney(v)}`).join(" · ");
 }
 
-const pickupsOf = (w: Waybill): Stop[] =>
-  w.pickupStops?.length ? w.pickupStops : (w.pickupAddresses || []).filter(Boolean).map((address) => ({ address }));
-const destinationsOf = (w: Waybill): Stop[] =>
-  w.destinationStops?.length
-    ? w.destinationStops
-    : (w.destinationAddresses || []).filter(Boolean).map((address) => ({ address }));
+const isSplit = (w: Waybill) => {
+  const p = paymentsOf(w);
+  return [p.cashGross, p.cardGross, p.transferGross, p.eurFee].filter((v) => v > 0).length > 1;
+};
 
-function fareTotals(list: Waybill[]) {
-  const sums = new Map<string, number>();
+const fareLabel = (list: Waybill[]) => {
+  let huf = 0;
+  let eur = 0;
   for (const w of list) {
-    const amount = Number(w.fareAmount) || 0;
-    if (amount) sums.set(w.currency, (sums.get(w.currency) || 0) + amount);
+    const p = paymentsOf(w);
+    huf += p.cashGross + p.cardGross + p.transferGross;
+    eur += p.eurFee;
   }
-  return [...sums.entries()].sort(([a], [b]) => (a === "HUF" ? -1 : b === "HUF" ? 1 : a.localeCompare(b)));
-}
-
-const fareLabel = (list: Waybill[]) =>
-  fareTotals(list)
-    .map(([currency, sum]) => fmtMoney(sum, unitOf(currency)))
-    .join(" + ") || "–";
+  return [huf ? fmtMoney(huf) : "", eur ? fmtMoney(eur, "EUR") : ""].filter(Boolean).join(" + ") || "–";
+};
 
 export default function WaybillsClient() {
   const [data, setData] = useState<Payload | null>(null);
@@ -150,6 +92,12 @@ export default function WaybillsClient() {
   const [freshIds, setFreshIds] = useState<Set<string>>(new Set());
   const [notice, setNotice] = useState("");
   const [openId, setOpenId] = useState<string | null>(null);
+  const [view, setView] = useState<View>("people");
+  const [reportMonth, setReportMonth] = useState("");
+  const [rate, setRate] = useState(String(DEFAULT_EUR_RATE));
+  /** A szerkesztő űrlap: meglévő menetlevél, vagy új (opcionálisan előre kiválasztott sofőrrel). */
+  const [form, setForm] = useState<{ waybill: Waybill | null; driverId?: string } | null>(null);
+  const [flash, setFlash] = useState("");
   const knownIds = useRef<Set<string> | null>(null);
 
   const reload = useCallback(() => {
@@ -242,6 +190,25 @@ export default function WaybillsClient() {
     }
     return [...set].sort().reverse();
   }, [data]);
+
+  const currentMonth = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Budapest" }).format(new Date()).slice(0, 7);
+  const reportMonths = useMemo(() => [...new Set([currentMonth, ...months])].sort().reverse(), [currentMonth, months]);
+  const activeMonth = reportMonth || (months.includes(currentMonth) ? currentMonth : months[0] || currentMonth);
+  const eurRate = Number(rate.replace(",", ".")) > 0 ? Number(rate.replace(",", ".")) : DEFAULT_EUR_RATE;
+
+  const saved = (message: string) => {
+    // A saját mentésünk ne jelenjen meg "új menetlevél érkezett" értesítésként.
+    knownIds.current = null;
+    setForm(null);
+    setOpenId(null);
+    setFlash(message);
+    reload();
+    window.setTimeout(() => setFlash(""), 6000);
+  };
+  const toggleEfo = async (driverId: string, efo: boolean) => {
+    await fetch("/api/waybills", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ efoDriverId: driverId, efo }) }).catch(() => undefined);
+    reload();
+  };
 
   const testCount = useMemo(() => (data?.waybills || []).filter((w) => w.isTest).length, [data]);
 
@@ -354,10 +321,24 @@ export default function WaybillsClient() {
                   <h2 className="text-3xl font-semibold tracking-tight text-slate-900">{person.name}</h2>
                   {typeBadge(person)}
                   {person.driver && !person.driver.canUseApp && <Badge tone="slate">Nincs app-hozzáférése</Badge>}
+                  {data.efoDriverIds.includes(person.id) && <Badge tone="amber">EFO</Badge>}
                 </div>
                 <div className="mt-1.5 text-sm text-slate-500">
                   {person.list.length ? `Utolsó menetlevél: ${fmtDate(dateOf(person.list[0]))}` : "Még nem rögzített menetlevelet."}
                 </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                {person.driver && (
+                  <label className="flex cursor-pointer items-center gap-2.5 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm font-medium text-slate-600" title="Az EFO-s sofőr km-e a Teljesítésben külön soron, összesítve szerepel.">
+                    <input type="checkbox" checked={data.efoDriverIds.includes(person.id)} onChange={(e) => toggleEfo(person.id, e.target.checked)} className="h-4 w-4 accent-blue-600" />
+                    EFO-s sofőr
+                  </label>
+                )}
+                {person.driver && (
+                  <button onClick={() => setForm({ waybill: null, driverId: person.id })} className={btnPrimary}>
+                    <Plus className="h-4 w-4" /> Új menetlevél
+                  </button>
+                )}
               </div>
             </div>
 
@@ -375,7 +356,7 @@ export default function WaybillsClient() {
                 </div>
               ) : (
                 <div className="overflow-x-auto">
-                  <table className="w-full min-w-[920px] text-sm">
+                  <table className="w-full min-w-[980px] text-sm">
                     <thead>
                       <tr className="text-left font-mono text-[10px] font-bold uppercase tracking-widest text-slate-400">
                         <th className="px-6 py-4">Dátum</th>
@@ -387,6 +368,7 @@ export default function WaybillsClient() {
                         <th className="px-3 py-4 text-right">Utas</th>
                         <th className="px-3 py-4 text-right">Viteldíj</th>
                         <th className="px-6 py-4">Állapot</th>
+                        <th />
                       </tr>
                     </thead>
                     <tbody>
@@ -410,17 +392,24 @@ export default function WaybillsClient() {
                             </td>
                             <td className="whitespace-nowrap px-3 py-3.5 text-right tabular-nums text-slate-700">{d === null ? "–" : num(d)}</td>
                             <td className="px-3 py-3.5 text-right tabular-nums text-slate-700">{w.transportedPassengers ?? 0}</td>
-                            <td className="whitespace-nowrap px-3 py-3.5 text-right">
-                              <div className="font-semibold tabular-nums text-slate-900">{fmtMoney(Number(w.fareAmount) || 0, unitOf(w.currency))}</div>
-                              <div className="text-[11px] text-slate-400">{w.farePaymentMethod || "–"}</div>
+                            <td className="px-3 py-3.5 text-right">
+                              <div className="whitespace-nowrap font-semibold tabular-nums text-slate-900">{fareOf(w)}</div>
+                              <div className="text-[11px] text-slate-400">{methodsOf(w)}</div>
                             </td>
                             <td className="px-6 py-3.5">
                               <div className="flex flex-wrap gap-1.5">
                                 {freshIds.has(w._id) && <Badge tone="amber" dot>Új</Badge>}
                                 {w.deviationStatus === "deviation" ? <Badge tone="rose">Eltérés</Badge> : <Badge tone="emerald">Rendben</Badge>}
                                 {kmSuspect(w) && <Badge tone="amber">Km elírás?</Badge>}
+                                {isSplit(w) && <Badge tone="violet">Megbontott fizetés</Badge>}
+                                {w.source === "finance" ? <Badge tone="blue">Pénzügy rögzítette</Badge> : w.finHistory?.length ? <Badge tone="blue">Javítva</Badge> : null}
                                 {w.isTest && <Badge tone="slate">Teszt</Badge>}
                               </div>
+                            </td>
+                            <td className="py-3.5 pr-5">
+                              <button onClick={(e) => { e.stopPropagation(); setForm({ waybill: w }); }} title="Javítás" aria-label="Menetlevél javítása" className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-400 transition hover:bg-blue-600 hover:text-white">
+                                <Pencil className="h-4 w-4" />
+                              </button>
                             </td>
                           </tr>
                         );
@@ -430,7 +419,7 @@ export default function WaybillsClient() {
                 </div>
               )}
             </div>
-            {list.length > 0 && <p className="mt-3 text-xs text-slate-400">Egy sorra kattintva megnyílik a teljes menetlevél.</p>}
+            {list.length > 0 && <p className="mt-3 text-xs text-slate-400">Egy sorra kattintva megnyílik a teljes menetlevél; a ceruzával javítható.</p>}
           </>
         )}
       </div>
@@ -535,19 +524,60 @@ export default function WaybillsClient() {
         </div>
       )}
 
-      {body}
+      {flash && <div className="mb-5 rounded-2xl border border-emerald-200 bg-emerald-50 px-5 py-3 text-sm font-semibold text-emerald-800">{flash}</div>}
 
-      {opened && <WaybillModal w={opened} onClose={() => setOpenId(null)} />}
+      <div className="mb-8 flex flex-wrap items-center gap-3">
+        <div className="inline-flex rounded-2xl border border-white bg-white/70 p-1 shadow-sm backdrop-blur">
+          {([["people", "Sofőrök"], ["jaratlap", "Havi járatlap"], ["teljesites", "Teljesítés"]] as const).map(([key, label]) => (
+            <button key={key} onClick={() => setView(key)} className={clsx("rounded-xl px-4 py-2.5 font-mono text-[11px] font-bold uppercase tracking-widest transition", view === key ? "bg-blue-600 text-white shadow-md shadow-blue-600/30" : "text-slate-500 hover:text-blue-700")}>
+              {label}
+            </button>
+          ))}
+        </div>
+        {view !== "people" && (
+          <>
+            <select value={activeMonth} onChange={(e) => setReportMonth(e.target.value)} className={clsx(inputClass, "!w-52")} aria-label="Hónap">
+              {reportMonths.map((m) => (
+                <option key={m} value={m}>{fmtMonth(m)}</option>
+              ))}
+            </select>
+            <label className="flex items-center gap-2 rounded-2xl border border-white bg-white/70 px-4 py-2 text-sm text-slate-600 shadow-sm" title="Az EUR-ban fizetett viteldíj ezen az árfolyamon számít a bevételbe.">
+              1 EUR =
+              <input value={rate} onChange={(e) => setRate(e.target.value)} inputMode="decimal" className="w-16 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-right font-semibold tabular-nums text-slate-900 outline-none focus:border-blue-500" aria-label="EUR árfolyam" />
+              Ft
+            </label>
+            {testCount > 0 && (
+              <label className="flex cursor-pointer items-center gap-2.5 rounded-2xl border border-white bg-white/70 px-4 py-3 text-sm font-medium text-slate-600 shadow-sm">
+                <input type="checkbox" checked={showTests} onChange={(e) => setShowTests(e.target.checked)} className="h-4 w-4 accent-blue-600" />
+                Teszt is
+              </label>
+            )}
+          </>
+        )}
+        <button onClick={() => setForm({ waybill: null, driverId: view === "people" ? selectedId || undefined : undefined })} className={clsx(btnPrimary, "ml-auto")}>
+          <Plus className="h-4 w-4" /> Új menetlevél
+        </button>
+      </div>
+
+      {view === "people" && body}
+      {view === "jaratlap" && <JaratlapView data={data} month={activeMonth} rate={eurRate} tests={showTests} onEdit={(w) => setForm({ waybill: w })} />}
+      {view === "teljesites" && <TeljesitesView data={data} month={activeMonth} rate={eurRate} tests={showTests} onChanged={reload} />}
+
+      {opened && !form && <WaybillModal w={opened} onClose={() => setOpenId(null)} onEdit={() => setForm({ waybill: opened })} />}
+      {form && <WaybillForm waybill={form.waybill} defaultDriverId={form.driverId} drivers={data.drivers} vehicles={data.vehicles} onClose={() => setForm(null)} onSaved={saved} />}
     </div>
   );
 }
 
-function WaybillModal({ w, onClose }: { w: Waybill; onClose: () => void }) {
+function WaybillModal({ w, onClose, onEdit }: { w: Waybill; onClose: () => void; onEdit: () => void }) {
   const d = distanceOf(w);
+  const p = paymentsOf(w);
+  const pax = paxKmOf(w);
   const stopLine = (s: Stop) => [s.time, s.address, s.km ? `${num(s.km)} km` : ""].filter(Boolean).join(" · ");
   const pickups = pickupsOf(w).map(stopLine).join("\n") || "–";
   const destinations = destinationsOf(w).map(stopLine).join("\n") || w.endBaseLocation || "–";
-  const unit = unitOf(w.currency);
+  const gross = p.cashGross + p.cardGross + p.transferGross;
+  const money = (v: number) => (v ? `${fmtMoney(v)} (nettó ${fmtMoney(Math.round(v / VAT))})` : "–");
   const sections: { title: string; rows: [string, string][] }[] = [
     {
       title: "Út",
@@ -555,6 +585,7 @@ function WaybillModal({ w, onClose }: { w: Waybill; onClose: () => void }) {
         ["Cég neve (akit vittek)", w.companyName || "–"],
         ["Foglalás", w.bookingCode ? `#${w.bookingCode}` : "–"],
         ["Rendszám", w.licensePlate || "–"],
+        ["Belföld / külföld", scopeOf(w) === "foreign" ? "Külföld" : "Belföld"],
         ["Indulás", [fmtDate(dateOf(w)), w.startTime].filter(Boolean).join(" · ")],
         ["Indulás helye", w.startLocation || w.startBaseLocation || "–"],
         ["Felvételi címek", pickups],
@@ -569,16 +600,26 @@ function WaybillModal({ w, onClose }: { w: Waybill; onClose: () => void }) {
         ["Indulási km-óra állás", w.startKm ? `${num(w.startKm)} km` : "–"],
         ["Érkezési km-óra állás", w.endKm ? `${num(w.endKm)} km` : "–"],
         ["Megtett távolság", d !== null ? `${num(d)} km` : kmSuspect(w) ? "Nem számolható – a két km-óra állás ellentmond egymásnak (valószínűleg elírás)" : "–"],
+        ["Utas km", pax === null ? "–" : `${num(pax)} km`],
         ["Szállított utasok", String(w.transportedPassengers ?? 0)],
         ["Szállított csomagok", String(w.transportedPackages ?? 0)],
       ],
     },
     {
-      title: "Pénzügy",
+      title: "Fizetés",
       rows: [
-        ["Viteldíj", fmtMoney(Number(w.fareAmount) || 0, unit)],
-        ["Fizetési mód", w.farePaymentMethod || "–"],
+        ["Készpénz", money(p.cashGross)],
+        ["Bankkártya", money(p.cardGross)],
+        ["Utalás", money(p.transferGross)],
+        ["Külföldi viteldíj", p.eurFee ? fmtMoney(p.eurFee, "EUR") : p.unbooked ? `${fmtMoney(p.unbooked.amount, p.unbooked.currency)} – kézzel könyvelendő` : "–"],
+        ["Viteldíj összesen", gross ? `${fmtMoney(gross)} bruttó · ${fmtMoney(Math.round(gross / VAT))} nettó` : "–"],
         ["Elektronikus számla", w.electronicInvoice === "no" ? "Nem" : "Igen"],
+        ...(p.fromFinance ? [] : ([["A sofőr így rögzítette", `${fmtMoney(Number(w.fareAmount) || 0, w.currency === "HUF" ? "Ft" : w.currency)} · ${w.farePaymentMethod || "–"}`]] as [string, string][])),
+      ],
+    },
+    {
+      title: "Tankolás, kártyák, megjegyzés",
+      rows: [
         ["Tankolt üzemanyag", `${num(Number(w.fuelLiters) || 0)} liter`],
         ["Parkolókártya egyenleg", fmtMoney(Number(w.parkingCardBalance) || 0)],
         ["Mosókártya egyenleg", fmtMoney(Number(w.washCardBalance) || 0)],
@@ -587,10 +628,17 @@ function WaybillModal({ w, onClose }: { w: Waybill; onClose: () => void }) {
       ],
     },
   ];
+  const history = [...(w.finHistory || [])].reverse();
   return (
-    <Modal title={`Menetlevél · ${w.driverName}`} subtitle={`Rögzítve: ${fmtStamp(w.createdAt)}${w.updatedAt && w.createdAt && w.updatedAt - w.createdAt > 60_000 ? ` · módosítva: ${fmtStamp(w.updatedAt)}` : ""}`} onClose={onClose}>
+    <Modal title={`Menetlevél · ${w.driverName}`} subtitle={`${w.source === "finance" ? "A pénzügy rögzítette" : "A sofőr rögzítette"}: ${fmtStamp(w.createdAt)}`} onClose={onClose}>
       <div className="space-y-6">
-        {w.isTest && <Badge tone="slate">Teszt menetlevél – az összesítésekben csak akkor számít, ha a teszteket bekapcsolod</Badge>}
+        <div className="flex flex-wrap items-center gap-2">
+          {w.isTest && <Badge tone="slate">Teszt menetlevél</Badge>}
+          {isSplit(w) && <Badge tone="violet">Megbontott fizetés</Badge>}
+          <button onClick={onEdit} className={clsx(btnPrimary, "ml-auto !py-2.5")}>
+            <Pencil className="h-4 w-4" /> Javítás
+          </button>
+        </div>
         {sections.map((s) => (
           <div key={s.title}>
             <div className="mb-2 font-mono text-[10px] font-bold uppercase tracking-widest text-blue-600">{s.title}</div>
@@ -604,6 +652,24 @@ function WaybillModal({ w, onClose }: { w: Waybill; onClose: () => void }) {
             </dl>
           </div>
         ))}
+        {history.length > 0 && (
+          <div>
+            <div className="mb-2 font-mono text-[10px] font-bold uppercase tracking-widest text-blue-600">Előzmények</div>
+            <div className="space-y-2">
+              {history.map((h, i) => (
+                <div key={i} className="rounded-2xl border border-slate-100 bg-white px-4 py-3 text-sm">
+                  <div className="font-semibold text-slate-900">{h.action === "created" ? "Rögzítette" : "Javította"}: {h.byName || h.by} <span className="font-normal text-slate-400">· {fmtStamp(h.at)}</span></div>
+                  {h.changes.map((c, j) => (
+                    <div key={j} className="mt-1 break-words text-xs text-slate-600">
+                      <span className="font-semibold text-slate-700">{c.label}:</span> <span className="text-slate-400 line-through">{c.from}</span> → {c.to}
+                    </div>
+                  ))}
+                  {h.action === "edited" && h.changes.length === 0 && <div className="mt-1 text-xs text-slate-400">Nem változott adat.</div>}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </Modal>
   );

@@ -51,13 +51,13 @@ export function Eyebrow({ children }: { children: React.ReactNode }) {
   );
 }
 
-export function Modal({ title, subtitle, onClose, children }: { title: string; subtitle?: string; onClose: () => void; children: React.ReactNode }) {
+export function Modal({ title, subtitle, onClose, children, wide = false }: { title: string; subtitle?: string; onClose: () => void; children: React.ReactNode; wide?: boolean }) {
   return (
     <div
       className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/30 p-0 backdrop-blur-sm animate-[fade-in_0.2s_ease] sm:items-center sm:p-4"
       onMouseDown={(e) => e.target === e.currentTarget && onClose()}
     >
-      <div className="flex max-h-[92vh] w-full max-w-xl flex-col overflow-hidden rounded-t-[2rem] border border-white bg-white/95 shadow-[0_40px_80px_-15px_rgba(37,99,235,0.25)] backdrop-blur-xl animate-[scale-in_0.2s_cubic-bezier(0.16,1,0.3,1)] sm:rounded-[2rem]">
+      <div className={`${wide ? "max-w-4xl" : "max-w-xl"} flex max-h-[92vh] w-full flex-col overflow-hidden rounded-t-[2rem] border border-white bg-white/95 shadow-[0_40px_80px_-15px_rgba(37,99,235,0.25)] backdrop-blur-xl animate-[scale-in_0.2s_cubic-bezier(0.16,1,0.3,1)] sm:rounded-[2rem]`}>
         <div className="flex items-start justify-between gap-4 border-b border-slate-100 px-7 py-6">
           <div>
             <h2 className="text-xl font-semibold tracking-tight text-slate-900">{title}</h2>

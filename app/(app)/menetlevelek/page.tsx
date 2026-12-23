@@ -15,7 +15,7 @@ export default function WaybillsPage() {
           <Eyebrow>Sofőr app</Eyebrow>
           <h1 className="mt-3 text-4xl font-light tracking-tighter text-slate-900 sm:text-5xl">Menetlevelek</h1>
           <p className="mt-3 max-w-2xl text-base text-slate-500">
-            A sofőrök által a Sofőr appban rögzített menetlevelek, sofőrönként. A lista magától frissül, amint valaki új menetlevelet ment.
+            A Sofőr appban rögzített menetlevelek sofőrönként – javíthatók, a fizetés megbontható, és új is rögzíthető. Hó végén innen tölthető le a Járatlap és a Teljesítés. A lista magától frissül.
           </p>
         </div>
       </header>
