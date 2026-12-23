@@ -4,14 +4,15 @@ import { useState } from "react";
 import clsx from "clsx";
 import type { Tab } from "@/lib/modules";
 import ModuleClient from "./ModuleClient";
-import { CardsView, FuelView, PartnersView, PricingView, TransfersView } from "./LiveViews";
+import { CardsView, FuelView, PartnersView, TransfersView } from "./LiveViews";
+import PricingEditor from "./PricingEditor";
 
 const LIVE = {
   partners: { label: "Cégek és címek", view: PartnersView },
   transfers: { label: "Utalásos fuvarok", view: TransfersView },
   cards: { label: "Kártyás fuvarok", view: CardsView },
   fuel: { label: "Menetlevelekről", view: FuelView },
-  pricing: { label: "Partner árlisták", view: PricingView },
+  pricing: { label: "Partner árlisták", view: PricingEditor },
 } as const;
 
 export type LiveKind = keyof typeof LIVE;

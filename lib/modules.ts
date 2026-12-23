@@ -48,7 +48,7 @@ export const MODULES: ModuleDef[] = [
   {
     slug: "szerzodesek",
     title: "Szerződés- és ajánlatkezelő",
-    description: "A partnerek érvényes árlistái a CRM-ből, mellette a szerződések és ajánlatok iratai, érvényességi idővel.",
+    description: "A partnerek árlistái – itt módosíthatók az árak és a módosítási, lemondási feltételek; a foglalási rendszer ezekkel számol. Mellette a szerződések és ajánlatok iratai, érvényességi idővel.",
     icon: "FileSignature",
     kind: "records",
     live: "pricing",
