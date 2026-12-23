@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
-import { ChevronDown, RefreshCw, Search } from "lucide-react";
+import { ArrowLeft, ChevronRight, RefreshCw, Search } from "lucide-react";
 import { Badge, btnGhost, fmtMoney, inputClass, Modal } from "./ui";
 
 interface Stop {
@@ -52,7 +52,20 @@ interface Driver {
   id: string;
   name: string;
   driverType: "permanent" | "substitute";
+  /** Be tud lépni a Sofőr appba, tehát tud menetlevelet rögzíteni. */
+  canUseApp: boolean;
 }
+
+/** Egy sofőr a hozzá tartozó (szűrt) menetlevelekkel, a legfrissebbel elöl. */
+interface Person {
+  id: string;
+  name: string;
+  driver?: Driver;
+  list: Waybill[];
+}
+
+const card = "rounded-[2rem] border border-white bg-white/70 shadow-[0_8px_30px_rgb(0,0,0,0.04)] backdrop-blur-xl";
+const initialsOf = (name: string) => name.split(/\s+/).map((p) => p[0]).slice(0, 2).join("").toUpperCase();
 
 interface Payload {
   waybills: Waybill[];
@@ -70,6 +83,11 @@ const dateOf = (w: Waybill) => w.startDate || (w.entryDateTime || "").slice(0, 1
 function fmtDate(d: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return d || "–";
   return new Date(`${d}T12:00:00`).toLocaleDateString("hu-HU", { year: "numeric", month: "short", day: "numeric", weekday: "short" });
+}
+
+function fmtDateShort(d: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return d || "–";
+  return d.replace(/-/g, ".") + ".";
 }
 
 function fmtMonth(m: string) {
@@ -128,7 +146,7 @@ export default function WaybillsClient() {
   const [month, setMonth] = useState("all");
   const [query, setQuery] = useState("");
   const [showTests, setShowTests] = useState(false);
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [freshIds, setFreshIds] = useState<Set<string>>(new Set());
   const [notice, setNotice] = useState("");
   const [openId, setOpenId] = useState<string | null>(null);
@@ -187,6 +205,35 @@ export default function WaybillsClient() {
     };
   }, []);
 
+  // A megnyitott sofőr a címsorban is benne van (#sofor=…), így a böngésző Vissza gombja a listára visz,
+  // és a lap frissítése után is ugyanaz a sofőr marad nyitva.
+  useEffect(() => {
+    const fromHash = () => {
+      const id = window.location.hash.match(/^#sofor=([A-Za-z0-9]+)$/)?.[1] || null;
+      setSelectedId(id);
+      setQuery("");
+    };
+    fromHash();
+    window.addEventListener("popstate", fromHash);
+    window.addEventListener("hashchange", fromHash);
+    return () => {
+      window.removeEventListener("popstate", fromHash);
+      window.removeEventListener("hashchange", fromHash);
+    };
+  }, []);
+
+  const openPerson = (id: string) => {
+    window.history.pushState(null, "", `#sofor=${id}`);
+    setSelectedId(id);
+    setQuery("");
+    window.scrollTo({ top: 0 });
+  };
+  const backToList = () => {
+    window.history.pushState(null, "", window.location.pathname + window.location.search);
+    setSelectedId(null);
+    setQuery("");
+  };
+
   const months = useMemo(() => {
     const set = new Set<string>();
     for (const w of data?.waybills || []) {
@@ -198,65 +245,267 @@ export default function WaybillsClient() {
 
   const testCount = useMemo(() => (data?.waybills || []).filter((w) => w.isTest).length, [data]);
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return (data?.waybills || []).filter((w) => {
-      if (!showTests && w.isTest) return false;
-      if (month !== "all" && dateOf(w).slice(0, 7) !== month) return false;
-      if (!q) return true;
-      return [w.driverName, w.licensePlate, w.companyName, w.bookingCode, w.notes, ...pickupsOf(w).map((s) => s.address), ...destinationsOf(w).map((s) => s.address)]
-        .join(" ")
-        .toLowerCase()
-        .includes(q);
-    });
-  }, [data, month, query, showTests]);
+  /** A hónap- és teszt-szűrő utáni menetlevelek (keresés nélkül). */
+  const inScope = useMemo(
+    () => (data?.waybills || []).filter((w) => (showTests || !w.isTest) && (month === "all" || dateOf(w).slice(0, 7) === month)),
+    [data, month, showTests]
+  );
 
-  const groups = useMemo(() => {
-    const nameById = new Map((data?.drivers || []).map((d) => [d.id, d]));
-    const map = new Map<string, { id: string; name: string; driver?: Driver; list: Waybill[] }>();
-    for (const w of filtered) {
-      const driver = nameById.get(w.driverId);
-      const g = map.get(w.driverId) || { id: w.driverId, name: driver?.name || w.driverName || "Ismeretlen sofőr", driver, list: [] };
-      g.list.push(w);
-      map.set(w.driverId, g);
+  /** Mindenki, aki tud menetlevelet rögzíteni (van Sofőr app hozzáférése), és akinek már van menetlevele. */
+  const people = useMemo<Person[]>(() => {
+    const map = new Map<string, Person>();
+    for (const d of data?.drivers || []) {
+      if (d.canUseApp) map.set(d.id, { id: d.id, name: d.name, driver: d, list: [] });
+    }
+    const byId = new Map((data?.drivers || []).map((d) => [d.id, d]));
+    for (const w of inScope) {
+      const driver = byId.get(w.driverId);
+      const p = map.get(w.driverId) || { id: w.driverId, name: driver?.name || w.driverName || "Ismeretlen sofőr", driver, list: [] };
+      p.list.push(w);
+      map.set(w.driverId, p);
     }
     return [...map.values()].sort((a, b) => a.name.localeCompare(b.name, "hu"));
-  }, [data, filtered]);
+  }, [data, inScope]);
 
-  const idle = useMemo(() => {
-    const withAny = new Set((data?.waybills || []).filter((w) => showTests || !w.isTest).map((w) => w.driverId));
-    return (data?.drivers || []).filter((d) => !withAny.has(d.id));
-  }, [data, showTests]);
-
+  const selected = useMemo(() => people.find((p) => p.id === selectedId) || null, [people, selectedId]);
   const opened = useMemo(() => (data?.waybills || []).find((w) => w._id === openId) || null, [data, openId]);
 
   if (!data) {
     return (
-      <div className="rounded-[2rem] border border-white bg-white/70 p-10 text-center text-sm text-slate-500 shadow-[0_8px_30px_rgb(0,0,0,0.04)] backdrop-blur-xl">
-        {error || "Menetlevelek betöltése…"}
-      </div>
+      <div className={clsx(card, "p-10 text-center text-sm text-slate-500")}>{error || "Menetlevelek betöltése…"}</div>
     );
   }
 
-  const totalKm = filtered.reduce((s, w) => s + (distanceOf(w) || 0), 0);
-  const totalFuel = filtered.reduce((s, w) => s + (Number(w.fuelLiters) || 0), 0);
-  const suspectCount = filtered.filter(kmSuspect).length;
+  const q = query.trim().toLowerCase();
+  const scopeLabel = month === "all" ? "összesen" : fmtMonth(month);
 
   const stat = (label: string, value: string, hint?: string) => (
-    <div className="rounded-[2rem] border border-white bg-white/70 p-6 shadow-[0_8px_30px_rgb(0,0,0,0.04)] backdrop-blur-xl">
+    <div className={clsx(card, "p-6")}>
       <div className="font-mono text-[10px] font-bold uppercase tracking-widest text-slate-400">{label}</div>
       <div className="mt-1.5 text-2xl font-semibold tracking-tight text-slate-900">{value}</div>
       {hint && <div className="mt-1 text-xs text-slate-400">{hint}</div>}
     </div>
   );
 
-  const toggle = (id: string) =>
-    setCollapsed((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+  const stats = (list: Waybill[], first: React.ReactNode) => {
+    const km = list.reduce((s, w) => s + (distanceOf(w) || 0), 0);
+    const fuel = list.reduce((s, w) => s + (Number(w.fuelLiters) || 0), 0);
+    const suspect = list.filter(kmSuspect).length;
+    return (
+      <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
+        {first}
+        {stat("Megtett út", `${num(km)} km`, suspect ? `${suspect} menetlevél km-állása hibás, az nincs benne` : "a km-óra állásokból")}
+        {stat("Viteldíj", fareLabel(list), "a menetlevelek szerint")}
+        {stat("Tankolás", `${num(fuel)} liter`, "a menetlevelek szerint")}
+      </div>
+    );
+  };
+
+  const filters = (placeholder: string) => (
+    <div className="mt-6 flex flex-col gap-3 lg:flex-row lg:items-center">
+      <div className="relative flex-1">
+        <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+        <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={placeholder} className={clsx(inputClass, "pl-11")} />
+      </div>
+      <select value={month} onChange={(e) => setMonth(e.target.value)} className={clsx(inputClass, "lg:w-56")} aria-label="Hónap">
+        <option value="all">Minden hónap</option>
+        {months.map((m) => (
+          <option key={m} value={m}>{fmtMonth(m)}</option>
+        ))}
+      </select>
+      {testCount > 0 && (
+        <label className="flex cursor-pointer items-center gap-2.5 rounded-2xl border border-white bg-white/70 px-4 py-3 text-sm font-medium text-slate-600 shadow-sm">
+          <input type="checkbox" checked={showTests} onChange={(e) => setShowTests(e.target.checked)} className="h-4 w-4 accent-blue-600" />
+          Teszt menetlevelek is ({testCount})
+        </label>
+      )}
+    </div>
+  );
+
+  const typeBadge = (p: Person) =>
+    p.driver ? <Badge tone={p.driver.driverType === "substitute" ? "violet" : "blue"}>{p.driver.driverType === "substitute" ? "Beugrós" : "Állandós"}</Badge> : null;
+
+  /* ---------- Egy sofőr megnyitva ---------- */
+  let body: React.ReactNode;
+  if (selectedId) {
+    const person = selected;
+    const list = (person?.list || []).filter(
+      (w) =>
+        !q ||
+        [w.licensePlate, w.companyName, w.bookingCode, w.notes, dateOf(w), ...pickupsOf(w).map((s) => s.address), ...destinationsOf(w).map((s) => s.address)]
+          .join(" ")
+          .toLowerCase()
+          .includes(q)
+    );
+    body = (
+      <div>
+        <button onClick={backToList} className={clsx(btnGhost, "mb-6 !px-4 !py-2.5")}>
+          <ArrowLeft className="h-3.5 w-3.5" /> Vissza a sofőrökhöz
+        </button>
+
+        {!person ? (
+          <div className={clsx(card, "p-10 text-center text-sm text-slate-500")}>Ez a sofőr nem található a listában.</div>
+        ) : (
+          <>
+            <div className={clsx(card, "flex flex-wrap items-center gap-5 p-6")}>
+              <span className="flex h-16 w-16 shrink-0 items-center justify-center rounded-[1.25rem] bg-gradient-to-br from-blue-500 to-blue-700 font-mono text-lg font-bold text-white shadow-lg shadow-blue-600/30">{initialsOf(person.name)}</span>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <h2 className="text-3xl font-semibold tracking-tight text-slate-900">{person.name}</h2>
+                  {typeBadge(person)}
+                  {person.driver && !person.driver.canUseApp && <Badge tone="slate">Nincs app-hozzáférése</Badge>}
+                </div>
+                <div className="mt-1.5 text-sm text-slate-500">
+                  {person.list.length ? `Utolsó menetlevél: ${fmtDate(dateOf(person.list[0]))}` : "Még nem rögzített menetlevelet."}
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-6">{stats(person.list, stat("Menetlevél", String(person.list.length), scopeLabel))}</div>
+            {filters("Keresés ennél a sofőrnél: rendszám, cég, foglalás, cím…")}
+
+            <div className={clsx(card, "mt-6 overflow-hidden")}>
+              {list.length === 0 ? (
+                <div className="p-10 text-center text-sm text-slate-500">
+                  {person.list.length === 0
+                    ? month === "all"
+                      ? "Ennek a sofőrnek még nincs menetlevele. Amint rögzít egyet a Sofőr appban, itt megjelenik."
+                      : `Ebben a hónapban (${fmtMonth(month)}) nincs menetlevele.`
+                    : "Nincs a keresésnek megfelelő menetlevél."}
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[920px] text-sm">
+                    <thead>
+                      <tr className="text-left font-mono text-[10px] font-bold uppercase tracking-widest text-slate-400">
+                        <th className="px-6 py-4">Dátum</th>
+                        <th className="px-3 py-4">Idő</th>
+                        <th className="px-3 py-4">Rendszám</th>
+                        <th className="px-3 py-4">Cég · foglalás</th>
+                        <th className="px-3 py-4">Útvonal</th>
+                        <th className="px-3 py-4 text-right">Km</th>
+                        <th className="px-3 py-4 text-right">Utas</th>
+                        <th className="px-3 py-4 text-right">Viteldíj</th>
+                        <th className="px-6 py-4">Állapot</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {list.map((w) => {
+                        const from = pickupsOf(w)[0]?.address || w.startLocation || w.startBaseLocation || "–";
+                        const dest = destinationsOf(w);
+                        const to = dest[dest.length - 1]?.address || w.endBaseLocation || "–";
+                        const d = distanceOf(w);
+                        return (
+                          <tr key={w._id} onClick={() => setOpenId(w._id)} className={clsx("cursor-pointer border-t border-slate-100 align-top transition hover:bg-blue-50/60", freshIds.has(w._id) && "bg-[#FFD700]/15")}>
+                            <td className="whitespace-nowrap px-6 py-3.5 font-medium text-slate-900">{fmtDate(dateOf(w))}</td>
+                            <td className="whitespace-nowrap px-3 py-3.5 tabular-nums text-slate-600">{w.startTime || "–"}{w.endTime ? ` – ${w.endTime}` : ""}</td>
+                            <td className="whitespace-nowrap px-3 py-3.5 font-mono text-xs font-bold text-slate-700">{w.licensePlate || "–"}</td>
+                            <td className="px-3 py-3.5">
+                              <div className="font-medium text-slate-800">{w.companyName || "–"}</div>
+                              {w.bookingCode && <div className="whitespace-nowrap font-mono text-[11px] text-slate-400">#{w.bookingCode}</div>}
+                            </td>
+                            <td className="max-w-[320px] px-3 py-3.5 text-slate-600">
+                              <div className="truncate" title={from}>{from}</div>
+                              <div className="truncate text-slate-400" title={to}>→ {to}</div>
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-3.5 text-right tabular-nums text-slate-700">{d === null ? "–" : num(d)}</td>
+                            <td className="px-3 py-3.5 text-right tabular-nums text-slate-700">{w.transportedPassengers ?? 0}</td>
+                            <td className="whitespace-nowrap px-3 py-3.5 text-right">
+                              <div className="font-semibold tabular-nums text-slate-900">{fmtMoney(Number(w.fareAmount) || 0, unitOf(w.currency))}</div>
+                              <div className="text-[11px] text-slate-400">{w.farePaymentMethod || "–"}</div>
+                            </td>
+                            <td className="px-6 py-3.5">
+                              <div className="flex flex-wrap gap-1.5">
+                                {freshIds.has(w._id) && <Badge tone="amber" dot>Új</Badge>}
+                                {w.deviationStatus === "deviation" ? <Badge tone="rose">Eltérés</Badge> : <Badge tone="emerald">Rendben</Badge>}
+                                {kmSuspect(w) && <Badge tone="amber">Km elírás?</Badge>}
+                                {w.isTest && <Badge tone="slate">Teszt</Badge>}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+            {list.length > 0 && <p className="mt-3 text-xs text-slate-400">Egy sorra kattintva megnyílik a teljes menetlevél.</p>}
+          </>
+        )}
+      </div>
+    );
+  } else {
+    /* ---------- Sofőrök listája ---------- */
+    const shown = people.filter((p) => !q || p.name.toLowerCase().includes(q));
+    const withAny = shown.filter((p) => p.list.length > 0);
+    const without = shown.filter((p) => p.list.length === 0);
+    const personCard = (p: Person) => {
+      const km = p.list.reduce((s, w) => s + (distanceOf(w) || 0), 0);
+      const hasFresh = p.list.some((w) => freshIds.has(w._id));
+      const empty = p.list.length === 0;
+      return (
+        <button
+          key={p.id}
+          onClick={() => openPerson(p.id)}
+          className={clsx(
+            "group flex flex-col rounded-[2rem] border bg-white/70 p-6 text-left shadow-[0_8px_30px_rgb(0,0,0,0.04)] backdrop-blur-xl transition-all duration-300 hover:-translate-y-1 hover:bg-white hover:shadow-[0_30px_60px_-15px_rgba(37,99,235,0.18)]",
+            hasFresh ? "border-[#FFD700]" : "border-white"
+          )}
+        >
+          <div className="flex w-full items-center gap-4">
+            <span className={clsx("flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl font-mono text-sm font-bold", empty ? "bg-slate-100 text-slate-400" : "bg-gradient-to-br from-blue-500 to-blue-700 text-white shadow-md shadow-blue-600/30")}>{initialsOf(p.name)}</span>
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-lg font-semibold tracking-tight text-slate-900">{p.name}</div>
+              <div className="mt-1 flex flex-wrap gap-1.5">
+                {typeBadge(p)}
+                {hasFresh && <Badge tone="amber" dot>Új</Badge>}
+              </div>
+            </div>
+            <ChevronRight className="h-5 w-5 shrink-0 text-slate-300 transition group-hover:translate-x-0.5 group-hover:text-blue-600" />
+          </div>
+          {empty ? (
+            <div className="mt-5 text-sm text-slate-400">Még nincs menetlevele{month === "all" ? "" : " ebben a hónapban"}.</div>
+          ) : (
+            <>
+              <div className="mt-5 grid w-full grid-cols-3 gap-3 border-t border-slate-100 pt-4">
+                <div>
+                  <div className="font-mono text-[9px] font-bold uppercase tracking-widest text-slate-400">Menetlevél</div>
+                  <div className="mt-0.5 text-xl font-semibold tabular-nums text-slate-900">{p.list.length}</div>
+                </div>
+                <div>
+                  <div className="font-mono text-[9px] font-bold uppercase tracking-widest text-slate-400">Megtett út</div>
+                  <div className="mt-0.5 text-xl font-semibold tabular-nums text-slate-900">{num(km)} km</div>
+                </div>
+                <div>
+                  <div className="font-mono text-[9px] font-bold uppercase tracking-widest text-slate-400">Utolsó</div>
+                  <div className="mt-1.5 whitespace-nowrap text-sm font-semibold tabular-nums text-slate-900">{fmtDateShort(dateOf(p.list[0]))}</div>
+                </div>
+              </div>
+              <div className="mt-3 text-sm text-slate-500">Viteldíj: <span className="font-semibold text-slate-800">{fareLabel(p.list)}</span></div>
+            </>
+          )}
+        </button>
+      );
+    };
+    body = (
+      <div>
+        {stats(inScope, stat("Menetlevél", String(inScope.length), `${scopeLabel} · ${people.filter((p) => p.list.length).length} sofőrtől`))}
+        {filters("Sofőr keresése név szerint…")}
+
+        <div className="mb-4 mt-10 flex items-center gap-4">
+          <h2 className="text-xl font-semibold tracking-tight text-slate-900">Sofőrök</h2>
+          <span className="font-mono text-[10px] font-bold uppercase tracking-widest text-slate-400">{shown.length} fő · kattints egy névre a menetleveleihez</span>
+          <span className="h-px flex-1 bg-gradient-to-r from-slate-200 to-transparent" />
+        </div>
+        {shown.length === 0 ? (
+          <div className={clsx(card, "p-10 text-center text-sm text-slate-500")}>Nincs ilyen nevű sofőr.</div>
+        ) : (
+          <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">{[...withAny, ...without].map(personCard)}</div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div>
@@ -286,139 +535,7 @@ export default function WaybillsClient() {
         </div>
       )}
 
-      <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
-        {stat("Menetlevél", String(filtered.length), month === "all" ? "összesen" : fmtMonth(month))}
-        {stat("Sofőr", String(groups.length), "akinek van menetlevele")}
-        {stat("Megtett út", `${num(totalKm)} km`, suspectCount ? `${suspectCount} menetlevél km-állása hibás, az nincs benne` : "a km-óra állásokból")}
-        {stat("Viteldíj", fareLabel(filtered), `tankolás: ${num(totalFuel)} liter`)}
-      </div>
-
-      <div className="mt-6 flex flex-col gap-3 lg:flex-row lg:items-center">
-        <div className="relative flex-1">
-          <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Keresés: sofőr, rendszám, cég, foglalás, cím…" className={clsx(inputClass, "pl-11")} />
-        </div>
-        <select value={month} onChange={(e) => setMonth(e.target.value)} className={clsx(inputClass, "lg:w-56")} aria-label="Hónap">
-          <option value="all">Minden hónap</option>
-          {months.map((m) => (
-            <option key={m} value={m}>{fmtMonth(m)}</option>
-          ))}
-        </select>
-        {testCount > 0 && (
-          <label className="flex cursor-pointer items-center gap-2.5 rounded-2xl border border-white bg-white/70 px-4 py-3 text-sm font-medium text-slate-600 shadow-sm">
-            <input type="checkbox" checked={showTests} onChange={(e) => setShowTests(e.target.checked)} className="h-4 w-4 accent-blue-600" />
-            Teszt menetlevelek is ({testCount})
-          </label>
-        )}
-      </div>
-
-      <div className="mt-8 space-y-6">
-        {groups.length === 0 && (
-          <div className="rounded-[2rem] border border-white bg-white/70 p-10 text-center text-sm text-slate-500 shadow-[0_8px_30px_rgb(0,0,0,0.04)] backdrop-blur-xl">
-            Nincs a szűrésnek megfelelő menetlevél.
-          </div>
-        )}
-
-        {groups.map((g) => {
-          const isOpen = !collapsed.has(g.id);
-          const km = g.list.reduce((s, w) => s + (distanceOf(w) || 0), 0);
-          const hasFresh = g.list.some((w) => freshIds.has(w._id));
-          const initials = g.name.split(/\s+/).map((p) => p[0]).slice(0, 2).join("").toUpperCase();
-          return (
-            <section key={g.id} className={clsx("overflow-hidden rounded-[2rem] border bg-white/70 shadow-[0_8px_30px_rgb(0,0,0,0.04)] backdrop-blur-xl", hasFresh ? "border-[#FFD700]" : "border-white")}>
-              <button onClick={() => toggle(g.id)} className="flex w-full flex-wrap items-center gap-4 px-6 py-5 text-left transition hover:bg-white/60" aria-expanded={isOpen}>
-                <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-blue-500 to-blue-700 font-mono text-sm font-bold text-white">{initials}</span>
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="text-xl font-semibold tracking-tight text-slate-900">{g.name}</h2>
-                    {g.driver && <Badge tone={g.driver.driverType === "substitute" ? "violet" : "blue"}>{g.driver.driverType === "substitute" ? "Beugrós" : "Állandós"}</Badge>}
-                    {hasFresh && <Badge tone="amber" dot>Új</Badge>}
-                  </div>
-                  <div className="mt-1 text-xs text-slate-500">Utolsó menetlevél: {fmtDate(dateOf(g.list[0]))}</div>
-                </div>
-                <div className="flex items-center gap-6 text-right">
-                  <div>
-                    <div className="font-mono text-[9px] font-bold uppercase tracking-widest text-slate-400">Menetlevél</div>
-                    <div className="text-lg font-semibold tabular-nums text-slate-900">{g.list.length}</div>
-                  </div>
-                  <div>
-                    <div className="font-mono text-[9px] font-bold uppercase tracking-widest text-slate-400">Megtett út</div>
-                    <div className="text-lg font-semibold tabular-nums text-slate-900">{num(km)} km</div>
-                  </div>
-                  <div className="hidden sm:block">
-                    <div className="font-mono text-[9px] font-bold uppercase tracking-widest text-slate-400">Viteldíj</div>
-                    <div className="text-lg font-semibold tabular-nums text-slate-900">{fareLabel(g.list)}</div>
-                  </div>
-                  <ChevronDown className={clsx("h-5 w-5 text-slate-400 transition-transform", isOpen && "rotate-180")} />
-                </div>
-              </button>
-
-              {isOpen && (
-                <div className="overflow-x-auto border-t border-slate-100">
-                  <table className="w-full min-w-[920px] text-sm">
-                    <thead>
-                      <tr className="text-left font-mono text-[10px] font-bold uppercase tracking-widest text-slate-400">
-                        <th className="px-6 py-3">Dátum</th>
-                        <th className="px-3 py-3">Idő</th>
-                        <th className="px-3 py-3">Rendszám</th>
-                        <th className="px-3 py-3">Cég · foglalás</th>
-                        <th className="px-3 py-3">Útvonal</th>
-                        <th className="px-3 py-3 text-right">Km</th>
-                        <th className="px-3 py-3 text-right">Utas</th>
-                        <th className="px-3 py-3 text-right">Viteldíj</th>
-                        <th className="px-6 py-3">Állapot</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {g.list.map((w) => {
-                        const from = pickupsOf(w)[0]?.address || w.startLocation || w.startBaseLocation || "–";
-                        const dest = destinationsOf(w);
-                        const to = dest[dest.length - 1]?.address || w.endBaseLocation || "–";
-                        const d = distanceOf(w);
-                        return (
-                          <tr key={w._id} onClick={() => setOpenId(w._id)} className={clsx("cursor-pointer border-t border-slate-100 align-top transition hover:bg-blue-50/60", freshIds.has(w._id) && "bg-[#FFD700]/15")}>
-                            <td className="whitespace-nowrap px-6 py-3.5 font-medium text-slate-900">{fmtDate(dateOf(w))}</td>
-                            <td className="whitespace-nowrap px-3 py-3.5 tabular-nums text-slate-600">{w.startTime || "–"}{w.endTime ? ` – ${w.endTime}` : ""}</td>
-                            <td className="whitespace-nowrap px-3 py-3.5 font-mono text-xs font-bold text-slate-700">{w.licensePlate || "–"}</td>
-                            <td className="px-3 py-3.5">
-                              <div className="font-medium text-slate-800">{w.companyName || "–"}</div>
-                              {w.bookingCode && <div className="font-mono text-[11px] text-slate-400">#{w.bookingCode}</div>}
-                            </td>
-                            <td className="max-w-[320px] px-3 py-3.5 text-slate-600">
-                              <div className="truncate" title={from}>{from}</div>
-                              <div className="truncate text-slate-400" title={to}>→ {to}</div>
-                            </td>
-                            <td className="whitespace-nowrap px-3 py-3.5 text-right tabular-nums text-slate-700">{d === null ? "–" : num(d)}</td>
-                            <td className="px-3 py-3.5 text-right tabular-nums text-slate-700">{w.transportedPassengers ?? 0}</td>
-                            <td className="whitespace-nowrap px-3 py-3.5 text-right">
-                              <div className="font-semibold tabular-nums text-slate-900">{fmtMoney(Number(w.fareAmount) || 0, unitOf(w.currency))}</div>
-                              <div className="text-[11px] text-slate-400">{w.farePaymentMethod || "–"}</div>
-                            </td>
-                            <td className="px-6 py-3.5">
-                              <div className="flex flex-wrap gap-1.5">
-                                {freshIds.has(w._id) && <Badge tone="amber" dot>Új</Badge>}
-                                {w.deviationStatus === "deviation" ? <Badge tone="rose">Eltérés</Badge> : <Badge tone="emerald">Rendben</Badge>}
-                                {kmSuspect(w) && <Badge tone="amber">Km elírás?</Badge>}
-                                {w.isTest && <Badge tone="slate">Teszt</Badge>}
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </section>
-          );
-        })}
-      </div>
-
-      {idle.length > 0 && month === "all" && !query.trim() && (
-        <p className="mt-8 text-sm text-slate-500">
-          <span className="font-semibold text-slate-600">Még nincs menetlevele ({idle.length}):</span> {idle.map((d) => d.name).join(", ")}
-        </p>
-      )}
+      {body}
 
       {opened && <WaybillModal w={opened} onClose={() => setOpenId(null)} />}
     </div>

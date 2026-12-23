@@ -18,7 +18,7 @@ export async function GET() {
       db.collection("driver_waybills").find().sort({ startDate: -1, startTime: -1, createdAt: -1 }).toArray(),
       db
         .collection("staff_users")
-        .find({ role: "driver" }, { projection: { name: 1, email: 1, driverType: 1 } })
+        .find({ role: "driver" }, { projection: { name: 1, email: 1, driverType: 1, source: 1, driverAppDisabled: 1 } })
         .sort({ name: 1 })
         .toArray(),
     ]);
@@ -55,6 +55,9 @@ export async function GET() {
         id: s._id.toString(),
         name: String(s.name || s.email || "Ismeretlen"),
         driverType: s.driverType === "substitute" ? "substitute" : "permanent",
+        // Aki be tud lépni a Sofőr appba (Jelenléti ív fiókja van, és a hozzáférése nincs kikapcsolva),
+        // az tud menetlevelet rögzíteni. Ugyanez a szabály, mint a diszpécser "Sofőr applikáció" oldalán.
+        canUseApp: s.source === "jelenleti_iv" && s.driverAppDisabled !== true,
       })),
       generatedAt: Date.now(),
     });
