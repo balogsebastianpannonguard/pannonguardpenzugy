@@ -1,8 +1,8 @@
 import { Suspense } from "react";
 import Link from "next/link";
-import { AlertTriangle, ArrowUpRight, Banknote, Building2, ClipboardCheck, ClipboardList, CreditCard, FileSignature, Fuel, HandCoins, Landmark, Receipt, Route, Wallet } from "lucide-react";
+import { AlertTriangle, ArrowUpRight, Banknote, Building2, CalendarCheck, ClipboardCheck, ClipboardList, CreditCard, FileSignature, Fuel, HandCoins, Landmark, Receipt, Route, Wallet } from "lucide-react";
 import { loadLivePayload } from "@/lib/live-server";
-import { cardRows, cashRows, monthBookings, thisMonth } from "@/lib/live";
+import { cardRows, cashRows, fuelRows, thisMonth, todayStr } from "@/lib/live";
 import { buildChecks, DEFAULT_EUR_RATE, drivenKm, financeSummary, jaratlapRows, monthName } from "@/lib/waybills";
 import { getCurrentSession } from "@/lib/auth";
 import { getMongoDb } from "@/lib/mongodb";
@@ -20,7 +20,7 @@ async function load() {
     const sign: Record<string, number> = { income: 1, exchange_in: 1, expense: -1, exchange_out: -1 };
     return mv.reduce((s, m) => s + (m.type === "adjustment" ? m.amount : (sign[m.type] ?? 0) * m.amount), 0);
   };
-  const [live, expiringContracts, expiringOffers, unmatched, openInvoices, pendingCards, huf, ron, fuelMonth, capturedMonth, openCash] = await Promise.all([
+  const [live, expiringContracts, expiringOffers, unmatched, openInvoices, pendingCards, hufCash, ronCash, fuelMonth, capturedMonth, openCash] = await Promise.all([
     loadLivePayload(),
     db.collection("fin_contracts").countDocuments({ status: "active", validTo: { $gte: today, $lte: in30 } }),
     db.collection("fin_offers").countDocuments({ status: "sent", validTo: { $gte: today, $lte: in30 } }),
@@ -37,7 +37,16 @@ async function load() {
   const month = thisMonth();
   const rows = jaratlapRows(live, month);
   const finance = financeSummary(rows, DEFAULT_EUR_RATE);
-  const transfers = monthBookings(live, month, "bank").filter((b) => b.status !== "cancelled");
+  // Foglalások a diszpécseri rendszerből: a hónap fuvarjai (felvétel napja szerint), tesztek nélkül.
+  const all = live.bookings.filter((b) => !b.isTest && b.date.slice(0, 7) === month);
+  const active = all.filter((b) => b.status !== "cancelled");
+  const huf = (list: typeof all) => list.filter((b) => b.currency === "HUF").reduce((s, b) => s + b.price, 0);
+  const done = (list: typeof all) => list.filter((b) => b.status === "completed");
+  const pay = (method: string) => {
+    const list = active.filter((b) => b.payment === method);
+    return { count: list.length, sum: huf(list), doneCount: done(list).length, doneSum: huf(done(list)) };
+  };
+  const fuel = fuelRows(live, month);
   const cashOpen = cashRows(live, "HUF").filter((r) => !r.booked);
   const liveMonth = {
     month,
@@ -45,9 +54,20 @@ async function load() {
     km: drivenKm(rows.map((r) => r.w)),
     revenue: finance.total,
     finance,
-    transferCount: transfers.length,
-    transferSum: transfers.reduce((s, b) => s + b.price, 0),
-    transferDone: transfers.filter((b) => b.status === "completed").reduce((s, b) => s + b.price, 0),
+    bookings: active.length,
+    bookingsToday: active.filter((b) => b.date === todayStr()).length,
+    bookingsDone: done(active).length,
+    bookingsCancelled: all.length - active.length,
+    bookingsNoPrice: active.filter((b) => !(b.price > 0)).length,
+    bookingsOtherCurrency: active.filter((b) => b.currency !== "HUF" && b.price > 0).length,
+    value: huf(active),
+    valueDone: huf(done(active)),
+    bank: pay("bank"),
+    card: pay("card"),
+    cash: pay("cash"),
+    fuelLiters: fuel.reduce((s, r) => s + r.liters, 0),
+    fuelCost: fuel.reduce((s, r) => s + r.cost, 0),
+    fuelCount: fuel.length,
     checks: buildChecks(live, month).length,
     cardIssues: cardRows(live, month).filter((r) => r.issue).length,
     cashOpenCount: cashOpen.length,
@@ -57,7 +77,7 @@ async function load() {
   return {
     liveMonth,
     expiringContracts, expiringOffers, unmatched, openInvoices, pendingCards,
-    huf, ron, fuel: fuelMonth[0]?.sum ?? 0, captured: capturedMonth[0]?.sum ?? 0, openCash,
+    huf: hufCash, ron: ronCash, fuel: fuelMonth[0]?.sum ?? 0, captured: capturedMonth[0]?.sum ?? 0, openCash,
   };
 }
 
@@ -94,18 +114,27 @@ export default async function Dashboard() {
 async function DashboardBody() {
   const d = await load();
 
+  const m = d.liveMonth;
+  const liter = (x: number) => `${x.toLocaleString("hu-HU", { maximumFractionDigits: 1 })} liter`;
+  const fuelCost = m.fuelCost + d.fuel;
   const balances = [
-    { href: "/hazipenztar", label: "Házipénztár (HUF)", value: fmtMoney(d.huf), icon: Wallet, accent: "" },
-    { href: "/hazipenztar-ron", label: "RON pénztár", value: fmtMoney(d.ron, "RON"), icon: Banknote, accent: "" },
-    { href: "/bankkartya", label: "Kártyás bevétel (e havi)", value: fmtMoney(d.captured), icon: CreditCard, accent: "" },
-    { href: "/uzemanyag", label: "Üzemanyag (e havi)", value: fmtMoney(d.fuel), icon: Fuel, accent: "" },
+    { href: "/hazipenztar", label: "Házipénztár (HUF)", value: fmtMoney(d.huf), hint: m.cashOpenCount ? `${fmtMoney(m.cashOpenSum)} még a sofőröknél` : "a pénztárban lévő készpénz", icon: Wallet },
+    { href: "/hazipenztar-ron", label: "RON pénztár", value: fmtMoney(d.ron, "RON"), hint: "a pénztárban lévő lej", icon: Banknote },
+    { href: "/bankkartya", label: "Kártyás bevétel (e havi)", value: fmtMoney(m.card.doneSum), hint: `${m.card.doneCount} teljesített kártyás fuvar · a sofőrök menetlevelén ${fmtMoney(m.finance.card)}`, icon: CreditCard },
+    { href: "/uzemanyag", label: "Üzemanyag (e havi)", value: fuelCost > 0 ? fmtMoney(fuelCost) : liter(m.fuelLiters), hint: `${m.fuelCount} tankolás a menetleveleken · ${liter(m.fuelLiters)}`, icon: Fuel },
   ];
 
-  const m = d.liveMonth;
+  const split = (p: { count: number; doneCount: number; doneSum: number }) => `${p.count} fuvar · ebből teljesítve ${p.doneCount} (${fmtMoney(p.doneSum)})`;
   const monthCards = [
-    { href: "/menetlevelek", label: "Menetlevelek", value: String(m.waybills), hint: `${m.km.toLocaleString("hu-HU")} km megtéve`, icon: ClipboardList },
-    { href: "/menetlevelek", label: "Bevétel a menetleveleken", value: fmtMoney(m.revenue), hint: `kártya ${fmtMoney(m.finance.card)} · utalás ${fmtMoney(m.finance.transfer)} · készpénz ${fmtMoney(m.finance.cash)}`, icon: Route },
-    { href: "/banki-utalasok", label: "Utalásos fuvarok", value: fmtMoney(m.transferSum), hint: `${m.transferCount} foglalás · teljesítve ${fmtMoney(m.transferDone)}`, icon: Landmark },
+    { href: "/banki-utalasok", label: "Foglalások", value: String(m.bookings), hint: `ma ${m.bookingsToday} · teljesítve ${m.bookingsDone} · lemondva ${m.bookingsCancelled}`, icon: CalendarCheck },
+    {
+      href: "/banki-utalasok", label: "Fuvarok értéke (bruttó)", value: fmtMoney(m.value), icon: Route,
+      hint: `teljesítve ${fmtMoney(m.valueDone)} · hátravan ${fmtMoney(m.value - m.valueDone)}` + (m.bookingsNoPrice ? ` · ${m.bookingsNoPrice} foglaláson nincs ár` : "") + (m.bookingsOtherCurrency ? ` · ${m.bookingsOtherCurrency} más pénznemben` : ""),
+    },
+    { href: "/banki-utalasok", label: "Utalásos fuvarok", value: fmtMoney(m.bank.sum), hint: split(m.bank), icon: Landmark },
+    { href: "/bankkartya", label: "Kártyás fuvarok", value: fmtMoney(m.card.sum), hint: split(m.card), icon: CreditCard },
+    { href: "/hazipenztar", label: "Készpénzes fuvarok", value: fmtMoney(m.cash.sum), hint: split(m.cash), icon: HandCoins },
+    { href: "/menetlevelek", label: "Menetlevelek (Sofőr app)", value: String(m.waybills), hint: `${m.km.toLocaleString("hu-HU")} km · a sofőrök által rögzített bevétel ${fmtMoney(m.revenue)}`, icon: ClipboardList },
   ];
 
   const tasks = [
@@ -130,7 +159,7 @@ async function DashboardBody() {
         </Link>
       )}
 
-      <SectionTitle n="01">{monthName(m.month).replace(/^./, (c) => c.toUpperCase())} – a rendszerből</SectionTitle>
+      <SectionTitle n="01">{monthName(m.month).replace(/^./, (c) => c.toUpperCase())} – a diszpécseri rendszerből</SectionTitle>
       <div className="grid gap-5 lg:grid-cols-3">
         {monthCards.map((c) => (
           <Link key={c.label} href={c.href} className="group relative overflow-hidden rounded-[2rem] border border-white bg-white/80 p-6 shadow-[0_8px_30px_rgb(0,0,0,0.04)] transition-shadow duration-300 hover:shadow-[0_30px_60px_-15px_rgba(37,99,235,0.18)]">
@@ -153,8 +182,9 @@ async function DashboardBody() {
               <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-blue-600 text-white shadow-lg shadow-blue-600/30"><c.icon className="h-5 w-5" /></span>
               <ArrowUpRight className="h-4 w-4 text-slate-300 transition group-hover:text-blue-600" />
             </div>
-            <div className="mt-8 font-mono text-[10px] font-bold uppercase tracking-widest text-slate-400">{c.label}</div>
-            <div className="mt-1.5 text-2xl font-semibold tracking-tight text-slate-900">{c.value}</div>
+            <div className="mt-6 font-mono text-[10px] font-bold uppercase tracking-widest text-slate-400">{c.label}</div>
+            <div className="mt-1.5 text-2xl font-semibold tabular-nums tracking-tight text-slate-900">{c.value}</div>
+            <div className="mt-1 text-xs text-slate-500">{c.hint}</div>
           </Link>
         ))}
       </div>
