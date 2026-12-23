@@ -2,9 +2,9 @@
 
 import { useMemo, useState } from "react";
 import clsx from "clsx";
-import { Plus, Save, Trash2, X } from "lucide-react";
+import { Plus, RotateCcw, Save, Trash2, X } from "lucide-react";
 import { btnGhost, btnPrimary, fmtMoney, inputClass, Label, Modal } from "./ui";
-import { computedPaxKm, dateOf, destinationsOf, paymentsOf, pickupsOf, scopeOf, VAT, type Driver, type Stop, type Vehicle, type Waybill } from "@/lib/waybills";
+import { computedPaxKm, dateOf, destinationsOf, MAX_PLAUSIBLE_KM, paymentsOf, pickupsOf, plateKey, scopeOf, VAT, type Driver, type Stop, type Vehicle, type Waybill } from "@/lib/waybills";
 
 interface StopForm {
   address: string;
@@ -36,6 +36,7 @@ interface FormState {
   eurFee: string;
   electronicInvoice: "yes" | "no";
   fuelLiters: string;
+  fuelCost: string;
   parkingCardBalance: string;
   washCardBalance: string;
   adBlue: string;
@@ -59,7 +60,7 @@ function initial(w: Waybill | null, driverId: string): FormState {
       startLocation: "", startTime: "", startKm: "", pickupStops: [emptyStop()], destinationStops: [emptyStop()],
       endTime: "", endKm: "", paxKm: "", transportedPassengers: "", transportedPackages: "", deviationStatus: "ok",
       cashGross: "", cardGross: "", transferGross: "", eurFee: "", electronicInvoice: "yes",
-      fuelLiters: "", parkingCardBalance: "", washCardBalance: "", adBlue: "", transferTime: "", notes: "",
+      fuelLiters: "", fuelCost: "", parkingCardBalance: "", washCardBalance: "", adBlue: "", transferTime: "", notes: "",
     };
   }
   const p = paymentsOf(w);
@@ -89,6 +90,7 @@ function initial(w: Waybill | null, driverId: string): FormState {
     eurFee: s(p.eurFee),
     electronicInvoice: w.electronicInvoice === "no" ? "no" : "yes",
     fuelLiters: s(w.fuelLiters),
+    fuelCost: s(w.fin?.fuelCost),
     parkingCardBalance: s(w.parkingCardBalance),
     washCardBalance: s(w.washCardBalance),
     adBlue: w.adBlue || "",
@@ -106,17 +108,27 @@ export default function WaybillForm({
   drivers,
   vehicles,
   defaultDriverId,
+  template,
+  companies = [],
+  lastKm = {},
   onClose,
   onSaved,
 }: {
+  /** Meglévő menetlevél javítása; null = új. */
   waybill: Waybill | null;
+  /** Új menetlevél egy meglévő másolataként (pl. ugyanaz az út másik napon vagy másik utassal). */
+  template?: Waybill | null;
+  /** A már használt cégnevek – gépelés közben felajánljuk őket, hogy egy cég ne szerepeljen kétféleképp. */
+  companies?: string[];
+  /** Autónként az utolsó ismert záró km-állás. */
+  lastKm?: Record<string, number>;
   drivers: Driver[];
   vehicles: Vehicle[];
   defaultDriverId?: string;
   onClose: () => void;
   onSaved: (message: string) => void;
 }) {
-  const [f, setF] = useState<FormState>(() => initial(waybill, defaultDriverId || ""));
+  const [f, setF] = useState<FormState>(() => (waybill ? initial(waybill, "") : template ? { ...initial(template, ""), bookingCode: "", fuelLiters: "", fuelCost: "" } : initial(null, defaultDriverId || "")));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) => setF((prev) => ({ ...prev, [key]: value }));
@@ -133,6 +145,20 @@ export default function WaybillForm({
   const gross = toNum(f.cashGross) + toNum(f.cardGross) + toNum(f.transferGross);
   const usedMethods = [f.cashGross, f.cardGross, f.transferGross, f.eurFee].filter((v) => toNum(v) > 0).length;
   const kmWrong = toNum(f.endKm) > 0 && toNum(f.startKm) > 0 && toNum(f.endKm) < toNum(f.startKm);
+  const kmTooBig = km !== null && km > MAX_PLAUSIBLE_KM;
+  const knownKm = lastKm[plateKey(f.licensePlate)] || 0;
+  // Új lapnál szólunk, ha a kezdő km nem az autó utolsó ismert záró állásától indul.
+  const kmJump = !waybill && knownKm > 0 && toNum(f.startKm) > 0 && Math.abs(toNum(f.startKm) - knownKm) > 5 ? toNum(f.startKm) - knownKm : 0;
+
+  async function restore() {
+    if (!waybill || !confirm("Visszaállítod a sofőr által eredetileg rögzített adatokat? A pénzügyi javítások eltűnnek erről a menetlevélről (az előzményekben megmaradnak).")) return;
+    setSaving(true);
+    const res = await fetch("/api/waybills", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: waybill._id, restoreOriginal: true }) });
+    const j = await res.json().catch(() => ({}));
+    setSaving(false);
+    if (!res.ok) return setError(j.error || "A visszaállítás nem sikerült.");
+    onSaved("Visszaállítva a sofőr eredeti adataira.");
+  }
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
@@ -199,7 +225,7 @@ export default function WaybillForm({
   return (
     <Modal
       wide
-      title={waybill ? "Menetlevél javítása" : "Új menetlevél"}
+      title={waybill ? "Menetlevél javítása" : template ? "Új menetlevél másolatból" : "Új menetlevél"}
       subtitle={waybill ? `${waybill.driverName} · ${dateOf(waybill)} · a változások bekerülnek a menetlevél előzményei közé` : "A pénzügy által rögzített menetlevél – a sofőr appjában is megjelenik."}
       onClose={onClose}
     >
@@ -227,7 +253,12 @@ export default function WaybillForm({
                 ))}
               </datalist>
             </div>
-            {text("companyName", "Cég (akit vittek)", { placeholder: "pl. CATL, Magánszemély" })}
+            {text("companyName", "Cég (akit vittek)", { placeholder: "pl. CATL, Magánszemély", list: "waybill-companies" })}
+            <datalist id="waybill-companies">
+              {companies.map((c) => (
+                <option key={c} value={c} />
+              ))}
+            </datalist>
             {text("bookingCode", "Foglalás kódja", { placeholder: "nem kötelező" })}
             <div>
               <Label>Belföld / külföld</Label>
@@ -247,7 +278,7 @@ export default function WaybillForm({
           <div className="grid gap-4 sm:grid-cols-3">
             {text("startLocation", "Indulás helye (bázis)", { placeholder: "pl. Debrecen Főnix" })}
             {text("startTime", "Indulás ideje", { type: "time" })}
-            {number("startKm", "Kezdő km-óra állás")}
+            {number("startKm", "Kezdő km-óra állás", knownKm ? `utolsó záró: ${knownKm.toLocaleString("hu-HU")}` : "")}
           </div>
           <div className="mt-4 space-y-4">
             {stopList("pickupStops", "Felvételi címek", "Felvételi cím hozzáadása")}
@@ -261,6 +292,13 @@ export default function WaybillForm({
           <div className={clsx("mt-3 rounded-xl px-4 py-2.5 text-sm", kmWrong ? "bg-rose-50 font-semibold text-rose-700" : "bg-slate-50 text-slate-600")}>
             {kmWrong ? "A záró km kisebb a kezdő km-nél – valamelyik el van írva." : <>Megtett km: <strong className="text-slate-900">{km === null ? "–" : km.toLocaleString("hu-HU")}</strong>{f.paxKm === "" && autoPaxKm !== null && <> · Utas km (a megállók km-állásaiból): <strong className="text-slate-900">{autoPaxKm.toLocaleString("hu-HU")}</strong></>}</>}
           </div>
+          {!kmWrong && kmTooBig && <div className="mt-2 rounded-xl bg-[#FFD700]/20 px-4 py-2.5 text-sm font-medium text-amber-900">Egy úton {MAX_PLAUSIBLE_KM.toLocaleString("hu-HU")} km-nél több valószínűleg elírás – az ilyen lap kimarad a km-számításból.</div>}
+          {kmJump !== 0 && (
+            <div className="mt-2 flex flex-wrap items-center gap-3 rounded-xl bg-[#FFD700]/20 px-4 py-2.5 text-sm font-medium text-amber-900">
+              <span>Ennek az autónak az utolsó ismert záró állása {knownKm.toLocaleString("hu-HU")} km – a megadott kezdő km ettől {Math.abs(kmJump).toLocaleString("hu-HU")} km-rel {kmJump > 0 ? "több" : "kevesebb"}.</span>
+              <button type="button" onClick={() => set("startKm", String(knownKm))} className="font-mono text-[10px] font-bold uppercase tracking-widest text-blue-700 hover:underline">Átírom {knownKm.toLocaleString("hu-HU")}-ra</button>
+            </div>
+          )}
           <div className="mt-4 grid gap-4 sm:grid-cols-3">
             {number("transportedPassengers", "Utasok száma")}
             {number("transportedPackages", "Csomagok (db)")}
@@ -303,8 +341,9 @@ export default function WaybillForm({
 
         <div className={section}>
           <div className={sectionTitle}>Tankolás, kártyák, megjegyzés</div>
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
             {number("fuelLiters", "Tankolt liter")}
+            {number("fuelCost", "Tankolás ára (Ft)", "beszámít a Teljesítésbe")}
             {number("parkingCardBalance", "Parkolókártya egyenleg")}
             {number("washCardBalance", "Mosókártya egyenleg")}
             {text("adBlue", "AdBlue")}
@@ -321,6 +360,11 @@ export default function WaybillForm({
           {waybill?.source === "finance" && (
             <button type="button" onClick={remove} disabled={saving} className={clsx(btnGhost, "!text-rose-600 hover:!bg-rose-50")}>
               <Trash2 className="h-4 w-4" /> Törlés
+            </button>
+          )}
+          {waybill?.finOriginal && (
+            <button type="button" onClick={restore} disabled={saving} className={btnGhost} title="A sofőr által eredetileg rögzített adatok visszaállítása">
+              <RotateCcw className="h-4 w-4" /> Eredeti visszaállítása
             </button>
           )}
           <button type="button" onClick={onClose} className={clsx(btnGhost, "ml-auto")}>Mégse</button>

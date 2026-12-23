@@ -2,11 +2,11 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
-import { ArrowLeft, ChevronRight, Pencil, Plus, RefreshCw, Search } from "lucide-react";
+import { ArrowLeft, ChevronRight, Copy, Download, Pencil, Plus, RefreshCw, Search } from "lucide-react";
 import { Badge, btnGhost, btnPrimary, fmtMoney, inputClass, Modal } from "./ui";
 import WaybillForm from "./WaybillForm";
-import { JaratlapView, TeljesitesView } from "./WaybillReports";
-import { dateOf, DEFAULT_EUR_RATE, destinationsOf, distanceOf, kmSuspect, paxKmOf, paymentsOf, pickupsOf, scopeOf, VAT, type Driver, type Stop, type Waybill, type WaybillPayload } from "@/lib/waybills";
+import { BreakdownView, ChecksView, JaratlapView, TeljesitesView } from "./WaybillReports";
+import { buildChecks, dateOf, DEFAULT_EUR_RATE, destinationsOf, distanceOf, drivenKm, kmSuspect, lastKmByPlate, paxKmOf, paymentsOf, pickupsOf, scopeOf, VAT, type Driver, type Stop, type Waybill, type WaybillPayload } from "@/lib/waybills";
 
 /** Egy sofőr a hozzá tartozó (szűrt) menetlevelekkel, a legfrissebbel elöl. */
 interface Person {
@@ -17,7 +17,7 @@ interface Person {
 }
 
 type Payload = WaybillPayload;
-type View = "people" | "jaratlap" | "teljesites";
+type View = "people" | "jaratlap" | "teljesites" | "kimutatas" | "ellenorzes";
 
 const card = "rounded-[2rem] border border-white bg-white/70 shadow-[0_8px_30px_rgb(0,0,0,0.04)] backdrop-blur-xl";
 const initialsOf = (name: string) => name.split(/\s+/).map((p) => p[0]).slice(0, 2).join("").toUpperCase();
@@ -96,7 +96,7 @@ export default function WaybillsClient() {
   const [reportMonth, setReportMonth] = useState("");
   const [rate, setRate] = useState(String(DEFAULT_EUR_RATE));
   /** A szerkesztő űrlap: meglévő menetlevél, vagy új (opcionálisan előre kiválasztott sofőrrel). */
-  const [form, setForm] = useState<{ waybill: Waybill | null; driverId?: string } | null>(null);
+  const [form, setForm] = useState<{ waybill: Waybill | null; driverId?: string; template?: Waybill } | null>(null);
   const [flash, setFlash] = useState("");
   const knownIds = useRef<Set<string> | null>(null);
 
@@ -211,6 +211,11 @@ export default function WaybillsClient() {
   };
 
   const testCount = useMemo(() => (data?.waybills || []).filter((w) => w.isTest).length, [data]);
+  // Az űrlap segítségei: a már használt cégnevek és autónként az utolsó ismert záró km.
+  const companies = useMemo(() => [...new Set((data?.waybills || []).filter((w) => !w.isTest).map((w) => (w.companyName || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, "hu")), [data]);
+  const lastKm = useMemo(() => lastKmByPlate(data?.waybills || []), [data]);
+  const checks = useMemo(() => (data ? buildChecks(data, activeMonth, showTests) : []), [data, activeMonth, showTests]);
+  const errorCount = checks.filter((c) => c.severity === "error").length;
 
   /** A hónap- és teszt-szűrő utáni menetlevelek (keresés nélkül). */
   const inScope = useMemo(
@@ -255,7 +260,7 @@ export default function WaybillsClient() {
   );
 
   const stats = (list: Waybill[], first: React.ReactNode) => {
-    const km = list.reduce((s, w) => s + (distanceOf(w) || 0), 0);
+    const km = drivenKm(list);
     const fuel = list.reduce((s, w) => s + (Number(w.fuelLiters) || 0), 0);
     const suspect = list.filter(kmSuspect).length;
     return (
@@ -430,7 +435,7 @@ export default function WaybillsClient() {
     const withAny = shown.filter((p) => p.list.length > 0);
     const without = shown.filter((p) => p.list.length === 0);
     const personCard = (p: Person) => {
-      const km = p.list.reduce((s, w) => s + (distanceOf(w) || 0), 0);
+      const km = drivenKm(p.list);
       const hasFresh = p.list.some((w) => freshIds.has(w._id));
       const empty = p.list.length === 0;
       return (
@@ -528,9 +533,14 @@ export default function WaybillsClient() {
 
       <div className="mb-8 flex flex-wrap items-center gap-3">
         <div className="inline-flex rounded-2xl border border-white bg-white/70 p-1 shadow-sm backdrop-blur">
-          {([["people", "Sofőrök"], ["jaratlap", "Havi járatlap"], ["teljesites", "Teljesítés"]] as const).map(([key, label]) => (
-            <button key={key} onClick={() => setView(key)} className={clsx("rounded-xl px-4 py-2.5 font-mono text-[11px] font-bold uppercase tracking-widest transition", view === key ? "bg-blue-600 text-white shadow-md shadow-blue-600/30" : "text-slate-500 hover:text-blue-700")}>
+          {([["people", "Sofőrök"], ["jaratlap", "Havi járatlap"], ["teljesites", "Teljesítés"], ["kimutatas", "Kimutatás"], ["ellenorzes", "Ellenőrzés"]] as const).map(([key, label]) => (
+            <button key={key} onClick={() => setView(key)} className={clsx("inline-flex items-center gap-2 rounded-xl px-4 py-2.5 font-mono text-[11px] font-bold uppercase tracking-widest transition", view === key ? "bg-blue-600 text-white shadow-md shadow-blue-600/30" : "text-slate-500 hover:text-blue-700")}>
               {label}
+              {key === "ellenorzes" && checks.length > 0 && (
+                <span className={clsx("rounded-full px-1.5 py-0.5 text-[10px] leading-none", view === key ? "bg-white/25 text-white" : errorCount ? "bg-rose-100 text-rose-700" : "bg-[#FFD700]/40 text-amber-900")} title={`${activeMonth}: ${errorCount} javítandó, ${checks.length - errorCount} ellenőrizendő`}>
+                  {checks.length}
+                </span>
+              )}
             </button>
           ))}
         </div>
@@ -552,6 +562,9 @@ export default function WaybillsClient() {
                 Teszt is
               </label>
             )}
+            <a href={`/api/waybills/export?type=full&month=${activeMonth}&rate=${eurRate}${showTests ? "&tests=1" : ""}`} className={btnGhost} title="Egy Excel fájlban a Járatlap, a Teljesítés, a Kimutatás és az Ellenőrző lista">
+              <Download className="h-4 w-4" /> Teljes havi Excel
+            </a>
           </>
         )}
         <button onClick={() => setForm({ waybill: null, driverId: view === "people" ? selectedId || undefined : undefined })} className={clsx(btnPrimary, "ml-auto")}>
@@ -562,14 +575,16 @@ export default function WaybillsClient() {
       {view === "people" && body}
       {view === "jaratlap" && <JaratlapView data={data} month={activeMonth} rate={eurRate} tests={showTests} onEdit={(w) => setForm({ waybill: w })} />}
       {view === "teljesites" && <TeljesitesView data={data} month={activeMonth} rate={eurRate} tests={showTests} onChanged={reload} />}
+      {view === "kimutatas" && <BreakdownView data={data} month={activeMonth} rate={eurRate} tests={showTests} />}
+      {view === "ellenorzes" && <ChecksView data={data} checks={checks} month={activeMonth} onEdit={(w) => setForm({ waybill: w })} />}
 
-      {opened && !form && <WaybillModal w={opened} onClose={() => setOpenId(null)} onEdit={() => setForm({ waybill: opened })} />}
-      {form && <WaybillForm waybill={form.waybill} defaultDriverId={form.driverId} drivers={data.drivers} vehicles={data.vehicles} onClose={() => setForm(null)} onSaved={saved} />}
+      {opened && !form && <WaybillModal w={opened} onClose={() => setOpenId(null)} onEdit={() => setForm({ waybill: opened })} onCopy={() => setForm({ waybill: null, template: opened })} />}
+      {form && <WaybillForm waybill={form.waybill} template={form.template} companies={companies} lastKm={lastKm} defaultDriverId={form.driverId} drivers={data.drivers} vehicles={data.vehicles} onClose={() => setForm(null)} onSaved={saved} />}
     </div>
   );
 }
 
-function WaybillModal({ w, onClose, onEdit }: { w: Waybill; onClose: () => void; onEdit: () => void }) {
+function WaybillModal({ w, onClose, onEdit, onCopy }: { w: Waybill; onClose: () => void; onEdit: () => void; onCopy: () => void }) {
   const d = distanceOf(w);
   const p = paymentsOf(w);
   const pax = paxKmOf(w);
@@ -620,7 +635,7 @@ function WaybillModal({ w, onClose, onEdit }: { w: Waybill; onClose: () => void;
     {
       title: "Tankolás, kártyák, megjegyzés",
       rows: [
-        ["Tankolt üzemanyag", `${num(Number(w.fuelLiters) || 0)} liter`],
+        ["Tankolt üzemanyag", `${num(Number(w.fuelLiters) || 0)} liter${w.fin?.fuelCost ? ` · ${fmtMoney(w.fin.fuelCost)}` : ""}`],
         ["Parkolókártya egyenleg", fmtMoney(Number(w.parkingCardBalance) || 0)],
         ["Mosókártya egyenleg", fmtMoney(Number(w.washCardBalance) || 0)],
         ["AdBlue", w.adBlue || "–"],
@@ -635,7 +650,10 @@ function WaybillModal({ w, onClose, onEdit }: { w: Waybill; onClose: () => void;
         <div className="flex flex-wrap items-center gap-2">
           {w.isTest && <Badge tone="slate">Teszt menetlevél</Badge>}
           {isSplit(w) && <Badge tone="violet">Megbontott fizetés</Badge>}
-          <button onClick={onEdit} className={clsx(btnPrimary, "ml-auto !py-2.5")}>
+          <button onClick={onCopy} className={clsx(btnGhost, "ml-auto !py-2.5")} title="Új menetlevél ennek a másolataként">
+            <Copy className="h-4 w-4" /> Másolás
+          </button>
+          <button onClick={onEdit} className={clsx(btnPrimary, "!py-2.5")}>
             <Pencil className="h-4 w-4" /> Javítás
           </button>
         </div>

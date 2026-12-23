@@ -68,9 +68,11 @@ const LABELS: Record<string, string> = {
   washCardBalance: "Mosókártya egyenleg", adBlue: "AdBlue", notes: "Megjegyzés", companyName: "Cég", bookingCode: "Foglalás",
   deviationStatus: "Eltérés", pickupStops: "Felvételi címek", destinationStops: "Célállomások",
   scope: "Belföld / külföld", cashGross: "Készpénz (bruttó)", cardGross: "Bankkártya (bruttó)", transferGross: "Utalás (bruttó)",
-  eurFee: "Külföldi viteldíj (EUR)", paxKm: "Utas km", transferTime: "Transzfer időigénye", driverName: "Sofőr",
+  eurFee: "Külföldi viteldíj (EUR)", paxKm: "Utas km", transferTime: "Transzfer időigénye", fuelCost: "Tankolás ára (Ft)", driverName: "Sofőr",
 };
 const WORDS: Record<string, string> = { domestic: "Belföld", foreign: "Külföld", ok: "Nincs eltérés", deviation: "Eltérés", yes: "Igen", no: "Nem" };
+const DEFAULTS: Record<string, unknown> = { electronicInvoice: "yes", deviationStatus: "ok" };
+const blank = (v: unknown) => v === null || v === undefined || v === "" || v === 0 || (Array.isArray(v) && v.length === 0);
 const show = (v: unknown): string => {
   if (v === null || v === undefined || v === "") return "–";
   if (typeof v === "string" && WORDS[v]) return WORDS[v];
@@ -90,6 +92,22 @@ export async function PATCH(req: Request) {
     const col = db.collection(WAYBILLS);
     const existing = await col.findOne({ _id: new ObjectId(id) });
     if (!existing) return fail("A menetlevél nem található.", 404);
+
+    // Vissza a sofőr által eredetileg rögzített adatokra: a pénzügyi javítás eltűnik, az előzmény megmarad.
+    if (body.restoreOriginal === true) {
+      const original = existing.finOriginal as Record<string, unknown> | undefined;
+      if (!original) return fail("Ehhez a menetlevélhez nincs eltett eredeti.", 400);
+      const now = Date.now();
+      await col.updateOne(
+        { _id: existing._id },
+        {
+          $set: { ...original, updatedAt: now },
+          $unset: { fin: "", finOriginal: "" },
+          $push: { finHistory: { at: now, by: user.email, byName: user.name, action: "edited", changes: [{ label: "Visszaállítás", from: "pénzügyi javítás", to: "a sofőr eredeti adatai" }] } },
+        } as never
+      );
+      return NextResponse.json({ ok: true });
+    }
 
     const driverId = String(body.driverId || existing.driverId || "");
     const w = normalizeFinanceWaybill(body);
@@ -111,9 +129,11 @@ export async function PATCH(req: Request) {
     for (const key of Object.keys(LABELS)) {
       if (!(key in after)) continue;
       if (!hadFin && ["scope", "cashGross", "cardGross", "transferGross", "eurFee", "paxKm", "transferTime"].includes(key)) continue;
-      const a = show(before[key]);
-      const b = show(after[key]);
-      if (a !== b) changes.push({ label: LABELS[key], from: a, to: b });
+      if (key === "fuelCost" && (Number(before[key]) || 0) === (Number(after[key]) || 0)) continue;
+      // Ami a sofőr lapján hiányzott, az ugyanaz, mint az űrlap alapértéke (0, "Igen", "Nincs eltérés") – ez nem változás.
+      const a = show(before[key] ?? DEFAULTS[key]);
+      const b = show(after[key] ?? DEFAULTS[key]);
+      if (a !== b && !(blank(before[key]) && blank(after[key]))) changes.push({ label: LABELS[key], from: a, to: b });
     }
     if (!hadFin) {
       const parts = [w.fin.cashGross && `készpénz ${w.fin.cashGross} Ft`, w.fin.cardGross && `bankkártya ${w.fin.cardGross} Ft`, w.fin.transferGross && `utalás ${w.fin.transferGross} Ft`, w.fin.eurFee && `${w.fin.eurFee} EUR`].filter(Boolean);

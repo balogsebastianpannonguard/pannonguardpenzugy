@@ -145,6 +145,7 @@ export function normalizeFinanceWaybill(body: Record<string, unknown>) {
       eurFee: num(body.eurFee),
       paxKm: paxRaw === "" ? null : num(paxRaw),
       transferTime: str(body.transferTime, 40),
+      fuelCost: num(body.fuelCost),
     },
   };
 }

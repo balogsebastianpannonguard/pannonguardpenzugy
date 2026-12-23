@@ -33,6 +33,8 @@ export interface WaybillFin {
   /** Utas km kézi felülírása (alapból a megállók km-állásaiból számoljuk). */
   paxKm?: number | null;
   transferTime?: string;
+  /** A menetlevélhez tartozó tankolás ára (Ft) – a sofőr csak litert ír, az árat a pénzügy adja meg. */
+  fuelCost?: number;
   updatedAt?: number;
   updatedBy?: string;
   updatedByName?: string;
@@ -91,6 +93,8 @@ export interface Waybill {
   source?: string;
   fin?: WaybillFin;
   finHistory?: WaybillHistoryEntry[];
+  /** Amit a sofőr eredetileg rögzített – az első pénzügyi javításkor tesszük el. */
+  finOriginal?: Record<string, unknown>;
   /** A szerver számolja: a viteldíj pénzneme és hogy teszt-e. */
   currency: string;
   isTest: boolean;
@@ -342,6 +346,31 @@ export function jaratlapRows(data: WaybillPayload, month: string, includeTests =
   return monthWaybills(data, month, includeTests).map((w) => rowOf(w, names.get(w.driverId)));
 }
 
+/**
+ * Közös fuvarnál (több utas, több menetlevél ugyanarra az útra) a sofőr ugyanazt a kezdő és záró
+ * km-állást írja minden lapra. Az autó és a sofőr ezt az utat csak egyszer tette meg, ezért a
+ * megtett km-t utanként egyszer számoljuk: sofőr + rendszám + kezdő km + záró km azonosít egy utat.
+ */
+export function uniqueTrips(list: Waybill[]): Waybill[] {
+  const seen = new Set<string>();
+  return list.filter((w) => {
+    if (distanceOf(w) === null) return true;
+    const key = [w.driverId, plateKey(w.licensePlate), n(w.startKm), n(w.endKm)].join("|");
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+/** Megtett km összesen, a közös fuvarokat egyszer számolva. */
+export const drivenKm = (list: Waybill[]) => uniqueTrips(list).reduce((s, w) => s + (distanceOf(w) || 0), 0);
+
+/** Azok a lapok, amelyek egy már számolt út (közös fuvar) további utasai. */
+export function sharedDuplicateIds(list: Waybill[]): Set<string> {
+  const unique = new Set(uniqueTrips(list).map((w) => w._id));
+  return new Set(list.filter((w) => !unique.has(w._id)).map((w) => w._id));
+}
+
 export interface VehicleRow {
   plate: string;
   plateKey: string;
@@ -355,6 +384,8 @@ export interface VehicleRow {
   /** Melyik értéket írta felül kézzel a pénzügy. */
   overridden: { openKm: boolean; closeKm: boolean; liters: boolean; fuelCost: boolean };
   waybillCount: number;
+  /** Igaz, ha a hónapban nem futott, és a km-állás az előző ismert záró állásból jön. */
+  carried: boolean;
 }
 
 export interface Teljesites {
@@ -394,11 +425,15 @@ export function buildTeljesites(data: WaybillPayload, month: string, eurRate: nu
       const ends = ok.map((w) => n(w.endKm)).filter((k) => k > 0);
       const fuel = data.fuelRecords.filter((f) => f.date.slice(0, 7) === month && plateKey(f.plates) === key);
       const o = overrides.get(key);
-      const openKm = set(o?.openKm) ? n(o?.openKm) : starts.length ? Math.min(...starts) : null;
-      const closeKm = set(o?.closeKm) ? n(o?.closeKm) : ends.length ? Math.max(...ends) : null;
+      // Ha a hónapban nem futott az autó: nyitó = záró = az utolsó ismert záró állás a hónap előtt.
+      const last = starts.length || ends.length ? null : lastKnownKm(data, key, month, includeTests);
+      const openKm = set(o?.openKm) ? n(o?.openKm) : starts.length ? Math.min(...starts) : last;
+      const closeKm = set(o?.closeKm) ? n(o?.closeKm) : ends.length ? Math.max(...ends) : last;
       // Tankolás: ha van rögzített tankolás az Üzemanyag modulban, az számít; különben a menetlevelekre írt liter.
       const liters = set(o?.liters) ? n(o?.liters) : fuel.length ? fuel.reduce((s, f) => s + n(f.liters), 0) : mine.length ? mine.reduce((s, w) => s + n(w.fuelLiters), 0) : null;
-      const fuelCost = set(o?.fuelCost) ? n(o?.fuelCost) : fuel.length ? fuel.reduce((s, f) => s + n(f.amount), 0) : null;
+      // Tankolás ára: kézi felülírás → Üzemanyag modul → a menetlevelekre a pénzügy által beírt ár.
+      const onWaybills = mine.reduce((s, w) => s + n(w.fin?.fuelCost), 0);
+      const fuelCost = set(o?.fuelCost) ? n(o?.fuelCost) : fuel.length ? fuel.reduce((s, f) => s + n(f.amount), 0) : onWaybills > 0 ? onWaybills : null;
       const km = openKm !== null && closeKm !== null && closeKm >= openKm ? closeKm - openKm : null;
       return {
         plate,
@@ -411,12 +446,13 @@ export function buildTeljesites(data: WaybillPayload, month: string, eurRate: nu
         consumption: km && liters ? (liters / km) * 100 : null,
         overridden: { openKm: set(o?.openKm), closeKm: set(o?.closeKm), liters: set(o?.liters), fuelCost: set(o?.fuelCost) },
         waybillCount: mine.length,
+        carried: last !== null && !set(o?.openKm) && !set(o?.closeKm),
       };
     })
     .sort((a, b) => a.plate.localeCompare(b.plate, "hu"));
 
   const kmByDriver = new Map<string, number>();
-  for (const w of list) kmByDriver.set(w.driverId, (kmByDriver.get(w.driverId) || 0) + (distanceOf(w) || 0));
+  for (const w of uniqueTrips(list)) kmByDriver.set(w.driverId, (kmByDriver.get(w.driverId) || 0) + (distanceOf(w) || 0));
   const all = [...kmByDriver.entries()].map(([id, km]) => ({ id, name: names.get(id) || list.find((w) => w.driverId === id)?.driverName || "Ismeretlen", km }));
   const drivers = all.filter((d) => !efo.has(d.id)).sort((a, b) => a.name.localeCompare(b.name, "hu"));
   const efoList = all.filter((d) => efo.has(d.id));
@@ -433,6 +469,128 @@ export function buildTeljesites(data: WaybillPayload, month: string, eurRate: nu
     finance: financeSummary(list.map((w) => rowOf(w)), eurRate),
     suspectCount: list.filter(kmSuspect).length,
   };
+}
+
+/** Az autó utolsó ismert záró km-állása a megadott hónap előtt (korábbi menetlevélből vagy kézi felülírásból). */
+function lastKnownKm(data: WaybillPayload, key: string, month: string, includeTests: boolean): number | null {
+  let best: { at: string; km: number } | null = null;
+  for (const w of data.waybills) {
+    if (plateKey(w.licensePlate) !== key || monthOf(w) >= month || kmSuspect(w) || (!includeTests && w.isTest)) continue;
+    const km = n(w.endKm);
+    const at = dateOf(w) + (w.endTime || "");
+    if (km > 0 && (!best || at > best.at)) best = { at, km };
+  }
+  for (const o of data.vehicleOverrides) {
+    if (o.plateKey !== key || o.month >= month || o.closeKm === null || o.closeKm === undefined) continue;
+    const at = o.month + "-99";
+    if (!best || at > best.at) best = { at, km: n(o.closeKm) };
+  }
+  return best ? best.km : null;
+}
+
+/** Autónként a legutolsó ismert záró km-állás – új menetlevélnél ebből adunk tippet a kezdő km-re. */
+export function lastKmByPlate(waybills: Waybill[]): Record<string, number> {
+  const best: Record<string, { at: string; km: number }> = {};
+  for (const w of waybills) {
+    const key = plateKey(w.licensePlate);
+    const km = n(w.endKm);
+    if (!key || !km || kmSuspect(w) || w.isTest) continue;
+    const at = dateOf(w) + (w.endTime || "");
+    if (!best[key] || at > best[key].at) best[key] = { at, km };
+  }
+  return Object.fromEntries(Object.entries(best).map(([k, v]) => [k, v.km]));
+}
+
+/* ------------------------------------------------------------------ */
+/*  Ellenőrzés – mit kell hó végéig rendbe tenni                        */
+/* ------------------------------------------------------------------ */
+
+export interface Check {
+  /** error = a számokat torzítja; warn = érdemes ránézni. */
+  severity: "error" | "warn";
+  kind: "km" | "fare" | "data" | "deviation" | "gap";
+  title: string;
+  text: string;
+  w: Waybill;
+}
+
+const hu = (v: number) => v.toLocaleString("hu-HU");
+
+export function buildChecks(data: WaybillPayload, month: string, includeTests = false): Check[] {
+  const list = monthWaybills(data, month, includeTests);
+  const out: Check[] = [];
+  const add = (w: Waybill, severity: Check["severity"], kind: Check["kind"], title: string, text: string) => out.push({ w, severity, kind, title, text });
+
+  for (const w of list) {
+    const p = paymentsOf(w);
+    const a = n(w.startKm);
+    const b = n(w.endKm);
+    if (kmSuspect(w)) add(w, "error", "km", "Elírt km-óra állás", `Kezdő ${hu(a)} km, záró ${hu(b)} km – a kettő ellentmond egymásnak, ezért ez a lap kimarad a km-számításból.`);
+    else if (!a || !b) add(w, "error", "km", "Hiányzó km-óra állás", `${!a ? "A kezdő" : "A záró"} km nincs megadva, így a megtett km nem számolható.`);
+    if (!p.cashGross && !p.cardGross && !p.transferGross && !p.eurFee && !p.unbooked) add(w, "warn", "fare", "Nincs viteldíj", "Ezen a menetlevélen nincs viteldíj megadva.");
+    if (p.unbooked) add(w, "warn", "fare", "Kézzel könyvelendő pénznem", `${hu(p.unbooked.amount)} ${p.unbooked.currency} – ennek a pénznemnek nincs oszlopa a Járatlapon. A javításnál add meg Ft-ban vagy EUR-ban.`);
+    if (!String(w.companyName || "").trim()) add(w, "warn", "data", "Hiányzó cég", "Nincs megadva, kit vittek (cég vagy Magánszemély).");
+    if (minutesOf(w.startTime) === null || minutesOf(w.endTime) === null) add(w, "warn", "data", "Hiányzó időpont", "Az indulás vagy az érkezés ideje nincs megadva, így a vezetési idő nem számolható.");
+    if (!pickupsOf(w).length || !destinationsOf(w).length) add(w, "warn", "data", "Hiányzó cím", "Nincs felvételi cím vagy célállomás.");
+    if (w.deviationStatus === "deviation") add(w, "warn", "deviation", "A sofőr eltérést jelzett", w.notes ? `Megjegyzés: ${w.notes}` : "A sofőr nem írt megjegyzést.");
+  }
+
+  // Km-folytonosság autónként: a következő út kezdő km-e az előző záró km-e kell legyen.
+  const byPlate = new Map<string, Waybill[]>();
+  for (const w of uniqueTrips(list.filter((x) => distanceOf(x) !== null))) {
+    const k = plateKey(w.licensePlate);
+    if (k) byPlate.set(k, [...(byPlate.get(k) || []), w]);
+  }
+  for (const trips of byPlate.values()) {
+    trips.sort((x, y) => n(x.startKm) - n(y.startKm) || n(x.endKm) - n(y.endKm));
+    for (let i = 1; i < trips.length; i++) {
+      const prev = trips[i - 1];
+      const cur = trips[i];
+      const gap = n(cur.startKm) - n(prev.endKm);
+      if (gap > 5) add(cur, "warn", "gap", "Hiányzó km az autón", `${cur.licensePlate}: az előző menetlevél ${hu(n(prev.endKm))} km-nél zárult (${dateOf(prev)}), ez ${hu(n(cur.startKm))} km-nél indul – ${hu(gap)} km-ről nincs menetlevél.`);
+      else if (gap < -5) add(cur, "error", "gap", "Átfedő km az autón", `${cur.licensePlate}: ez a lap ${hu(n(cur.startKm))} km-nél indul, de az előző (${dateOf(prev)}) csak ${hu(n(prev.endKm))} km-nél zárult – a két lap ${hu(Math.abs(gap))} km-en fedi egymást.`);
+    }
+  }
+  const order = { error: 0, warn: 1 };
+  return out.sort((x, y) => order[x.severity] - order[y.severity] || (dateOf(x.w) + (x.w.startTime || "")).localeCompare(dateOf(y.w) + (y.w.startTime || "")));
+}
+
+/* ------------------------------------------------------------------ */
+/*  Kimutatás – bontás cég, sofőr, autó és nap szerint                  */
+/* ------------------------------------------------------------------ */
+
+export interface BreakdownRow {
+  key: string;
+  trips: number;
+  km: number;
+  paxKm: number;
+  passengers: number;
+  minutes: number;
+  net: number;
+  gross: number;
+  eur: number;
+}
+
+export type BreakdownBy = "company" | "driver" | "plate" | "day";
+export const BREAKDOWNS: [BreakdownBy, string][] = [["company", "Cégenként"], ["driver", "Sofőrönként"], ["plate", "Autónként"], ["day", "Naponta"]];
+
+export function buildBreakdown(rows: JaratlapRow[], by: BreakdownBy): BreakdownRow[] {
+  const keyOf = (r: JaratlapRow) => (by === "company" ? r.company.trim() || "(nincs megadva)" : by === "driver" ? r.driver || "(ismeretlen)" : by === "plate" ? r.plate || "(nincs rendszám)" : r.date);
+  const map = new Map<string, JaratlapRow[]>();
+  for (const r of rows) map.set(keyOf(r), [...(map.get(keyOf(r)) || []), r]);
+  const out = [...map.entries()].map(([key, list]) => ({
+    key,
+    trips: list.length,
+    // A közös fuvar a megtett km-ben és a vezetési időben egyszer számít.
+    km: drivenKm(list.map((r) => r.w)),
+    paxKm: list.reduce((s, r) => s + (r.paxKm || 0), 0),
+    passengers: list.reduce((s, r) => s + r.passengers, 0),
+    minutes: uniqueTrips(list.map((r) => r.w)).reduce((s, w) => s + (durationOf(w) || 0), 0),
+    net: list.reduce((s, r) => s + r.fareNet, 0),
+    gross: list.reduce((s, r) => s + r.fareGross, 0),
+    eur: list.reduce((s, r) => s + r.eurFee, 0),
+  }));
+  return by === "day" ? out.sort((a, b) => a.key.localeCompare(b.key)) : out.sort((a, b) => b.gross - a.gross || a.key.localeCompare(b.key, "hu"));
 }
 
 export const HU_MONTHS = ["január", "február", "március", "április", "május", "június", "július", "augusztus", "szeptember", "október", "november", "december"];
