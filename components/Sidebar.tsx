@@ -28,6 +28,9 @@ export default function Sidebar({ userName, userRole }: { userName: string; user
       <Link
         key={href}
         href={href}
+        // A modul-oldalak előre letöltődnek, így a menüben váltás azonnali. Az Áttekintés minden
+        // megnyitáskor friss számokat kér, azt nem töltjük le előre.
+        prefetch={href === "/" ? undefined : true}
         onClick={() => setMobileOpen(false)}
         className={clsx(
           "group flex items-center gap-3 rounded-2xl px-3 py-2.5 text-[13px] font-medium transition",

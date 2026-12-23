@@ -3,8 +3,6 @@ import Sidebar from "@/components/Sidebar";
 import Backdrop from "@/components/Backdrop";
 import { getCurrentSession } from "@/lib/auth";
 
-export const dynamic = "force-dynamic";
-
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const user = await getCurrentSession();
   if (!user) redirect("/login");

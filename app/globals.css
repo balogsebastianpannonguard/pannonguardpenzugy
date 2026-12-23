@@ -72,6 +72,32 @@ body {
   background-clip: content-box;
 }
 
+/*
+ * Gyorsítás: a háttér-elmosás (backdrop-filter) a legdrágább művelet a böngészőnek – egy oldalon
+ * több tucat kártyán futott, ettől akadt a görgetés és a gépelés. A kártyák enélkül is ugyanúgy
+ * néznek ki (majdnem átlátszatlan fehér), ezért csak a felugró ablak mögötti sötétítésen marad meg.
+ */
+.backdrop-blur,
+.backdrop-blur-md,
+.backdrop-blur-lg,
+.backdrop-blur-xl {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+/* A díszítő háttér saját rétegen van, így görgetéskor nem kell újrarajzolni. */
+.app-backdrop {
+  transform: translateZ(0);
+  contain: strict;
+}
+/* A hosszú táblázatok képernyőn kívüli sorait a böngésző nem rajzolja ki előre. */
+tbody tr {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 52px;
+}
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+}
+
 .glass {
   background: rgba(255, 255, 255, 0.7);
   backdrop-filter: blur(20px) saturate(140%);

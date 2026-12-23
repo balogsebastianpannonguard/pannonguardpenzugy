@@ -1,12 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { invalidate, useData } from "@/lib/use-data";
 import { Paperclip, Pencil, Plus, Search, Trash2 } from "lucide-react";
 import type { Field, Tab } from "@/lib/modules";
 import { Badge, btnGhost, btnPrimary, fmtMoney, inputClass, Label, Modal } from "./ui";
 
 type Rec = Record<string, unknown> & { _id: string };
-type FileVal = { name: string; data: string };
+type FileVal = { name: string; data?: string; stored?: boolean };
 type Opt = { value: string; label: string };
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -29,29 +30,17 @@ function useRefOptions(tab: Tab) {
 export default function ModuleClient({ tabs }: { tabs: Tab[] }) {
   const [active, setActive] = useState(tabs[0].key);
   const tab = tabs.find((t) => t.key === active)!;
-  const [records, setRecords] = useState<Rec[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const { data: recordData, error: loadError, loading, reload } = useData<{ records: Rec[] }>(`/api/records/${tab.key}`);
+  const records = useMemo(() => recordData?.records || [], [recordData]);
+  const [actionError, setError] = useState("");
+  const error = actionError || loadError;
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [editing, setEditing] = useState<Rec | "new" | null>(null);
   const refOptions = useRefOptions(tab);
 
-  const [reloadKey, setReloadKey] = useState(0);
-  const load = useCallback(() => setReloadKey((k) => k + 1), []);
-
-  useEffect(() => {
-    let cancelled = false;
-    fetch(`/api/records/${tab.key}`)
-      .then(async (res) => {
-        const j = await res.json();
-        if (!res.ok) throw new Error(j.error);
-        if (!cancelled) { setRecords(j.records); setError(""); }
-      })
-      .catch((e) => !cancelled && setError(e instanceof Error ? e.message : "Hiba"))
-      .finally(() => !cancelled && setLoading(false));
-    return () => { cancelled = true; };
-  }, [tab.key, reloadKey]);
+  // Mentés után a kapcsolódó élő nézetek (pl. Kapcsolattartók) is frissüljenek.
+  const load = () => { invalidate("/api/live"); reload(); };
 
   const statusDef = tab.fields.find((f) => f.key === tab.statusField);
   const columns = tab.fields.filter((f) => !f.hideInList);
@@ -154,7 +143,7 @@ export default function ModuleClient({ tabs }: { tabs: Tab[] }) {
           {tabs.map((t) => (
             <button
               key={t.key}
-              onClick={() => { setActive(t.key); setLoading(true); setSearch(""); setStatusFilter(""); }}
+              onClick={() => { setActive(t.key); setSearch(""); setStatusFilter(""); }}
               className={`rounded-xl px-4 py-2 font-mono text-[11px] font-bold uppercase tracking-widest transition ${t.key === active ? "bg-blue-600 text-white shadow-md shadow-blue-600/30" : "text-slate-500 hover:bg-slate-100 hover:text-slate-800"}`}
             >
               {t.label}
@@ -204,15 +193,15 @@ export default function ModuleClient({ tabs }: { tabs: Tab[] }) {
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {loading && <tr><td className="px-4 py-14 text-center text-sm font-semibold text-slate-400" colSpan={columns.length + 2}>Betöltés…</td></tr>}
-            {!loading && rows.length === 0 && (
+            {loading && !recordData && <tr><td className="px-4 py-14 text-center text-sm font-semibold text-slate-400" colSpan={columns.length + 2}>Betöltés…</td></tr>}
+            {!(loading && !recordData) && rows.length === 0 && (
               <tr><td className="px-4 py-14 text-center" colSpan={columns.length + 2}>
                 <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-400"><Search className="h-5 w-5" /></div>
                 <p className="text-sm font-bold text-slate-600">Nincs találat</p>
                 <p className="mt-1 text-xs text-slate-400">Adj hozzá egy új {tab.singular} tételt, vagy módosíts a szűrőn.</p>
               </td></tr>
             )}
-            {!loading && rows.map((r) => (
+            {rows.map((r) => (
               <tr key={r._id} className="transition hover:bg-blue-50/50">
                 {columns.map((f, i) => <td key={f.key} className={`px-4 py-3.5 align-middle ${i === 0 ? "font-bold text-slate-900" : "font-medium text-slate-600"}`}>{cell(r, f)}</td>)}
                 {tab.consumption && <td className="px-4 py-3.5 font-bold tabular-nums text-slate-700">{consumption.has(r._id) ? `${consumption.get(r._id)!.toFixed(1)}` : "—"}</td>}
@@ -220,7 +209,7 @@ export default function ModuleClient({ tabs }: { tabs: Tab[] }) {
                   {tab.fields.filter((f) => f.type === "file").map((f) => {
                     const file = r[f.key] as FileVal | "";
                     return file ? (
-                      <a key={f.key} href={file.data} download={file.name} title={file.name} className="mr-1 inline-flex rounded-lg p-1.5 text-blue-600 transition hover:bg-blue-50">
+                      <a key={f.key} href={file.data || `/api/records/${tab.key}?file=${r._id}&field=${f.key}`} download={file.name} title={file.name} className="mr-1 inline-flex rounded-lg p-1.5 text-blue-600 transition hover:bg-blue-50">
                         <Paperclip className="h-4 w-4" />
                       </a>
                     ) : null;

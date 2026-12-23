@@ -34,6 +34,10 @@ export interface ModuleDef {
   description: string;
   icon: string;
   kind: "records" | "cash" | "monthly";
+  /** A rendszerből jövő élő nézet, amely a kézi nyilvántartás előtt jelenik meg. */
+  live?: "partners" | "transfers" | "cards" | "fuel" | "pricing";
+  /** A kézi nyilvántartás fülének neve az élő nézet mellett. */
+  ownLabel?: string;
   currency?: "HUF" | "RON";
   tabs: Tab[];
 }
@@ -44,9 +48,11 @@ export const MODULES: ModuleDef[] = [
   {
     slug: "szerzodesek",
     title: "Szerződés- és ajánlatkezelő",
-    description: "Partneri, vállalati és B2B szerződések, ajánlatok, ügyféltarifák és érvényességi idők.",
+    description: "A partnerek érvényes árlistái a CRM-ből, mellette a szerződések és ajánlatok iratai, érvényességi idővel.",
     icon: "FileSignature",
     kind: "records",
+    live: "pricing",
+    ownLabel: "Szerződések és ajánlatok",
     tabs: [
       {
         key: "fin_contracts",
@@ -92,9 +98,11 @@ export const MODULES: ModuleDef[] = [
   {
     slug: "banki-utalasok",
     title: "Banki utalások és elszámolások",
-    description: "Átutalásos partnerek, számlák, bejövő utalások követése és egyeztetése.",
+    description: "Az utalásos fuvarok cégenként a foglalási rendszerből – ez a havi számlázás alapja. Mellette a bejövő utalások és a számlák egyeztetése.",
     icon: "Landmark",
     kind: "records",
+    live: "transfers",
+    ownLabel: "Utalások és számlák",
     tabs: [
       {
         key: "fin_bank_transfers",
@@ -151,9 +159,11 @@ export const MODULES: ModuleDef[] = [
   {
     slug: "bankkartya",
     title: "Online bankkártyás fizetések",
-    description: "Weboldali és digitális csatornás kártyás tranzakciók követése és státuszkezelése.",
+    description: "A kártyával fizetendő fuvarok a foglalási rendszerből, összevetve azzal, amit a sofőr a menetlevélen rögzített. Mellette a banki tranzakciók követése.",
     icon: "CreditCard",
     kind: "records",
+    live: "cards",
+    ownLabel: "Tranzakciók",
     tabs: [
       {
         key: "fin_card_transactions",
@@ -180,7 +190,7 @@ export const MODULES: ModuleDef[] = [
   {
     slug: "hazipenztar",
     title: "Házipénztár és napi zárás",
-    description: "Készpénzmozgások (HUF), egyenleg és napi/időszakos pénztárzárás.",
+    description: "Készpénzmozgások (HUF), egyenleg és pénztárzárás. A sofőrök készpénzes fuvarjai a menetlevelekről egy kattintással bevételezhetők.",
     icon: "Wallet",
     kind: "cash",
     currency: "HUF",
@@ -233,9 +243,11 @@ export const MODULES: ModuleDef[] = [
   {
     slug: "uzemanyag",
     title: "Üzemanyag- és tankolás-nyilvántartó",
-    description: "Tankolások, bizonylatok feltöltése, rendszám és sofőr szerinti fogyasztás, üzemanyagkártya keretek.",
+    description: "A sofőrök által a menetlevélen rögzített tankolások és az autók fogyasztása. Mellette a blokkos tankolások és az üzemanyagkártyák.",
     icon: "Fuel",
     kind: "records",
+    live: "fuel",
+    ownLabel: "Blokkok és kártyák",
     tabs: [
       {
         key: "fin_fuel_records",
@@ -280,9 +292,11 @@ export const MODULES: ModuleDef[] = [
   {
     slug: "kapcsolattartok",
     title: "Kapcsolattartó cég és e-mail",
-    description: "Cégek és a hozzájuk tartozó kapcsolattartói e-mail címek. Ha egy céghez több e-mail is tartozik, közülük egy jelölhető aktívnak - ez automatikusan inaktívra állítja a cég többi e-mail címét.",
+    description: "Minden partnercég a CRM-ből: portál-felhasználók, akik foglalni szoktak, és a pénzügyi kapcsolattartó e-mail címek, amelyeket te adsz meg. Cégenként egy bejegyzés lehet aktív.",
     icon: "Contact",
     kind: "records",
+    live: "partners",
+    ownLabel: "Saját lista",
     tabs: [
       {
         key: "fin_contacts",

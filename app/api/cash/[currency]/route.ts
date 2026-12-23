@@ -105,6 +105,11 @@ export async function POST(req: Request, ctx: Ctx) {
       createdBy: user.email,
       createdAt: now,
     };
+    // Menetlevélről bevételezett készpénz: egy menetlevél csak egyszer vételezhető be.
+    if (typeof body.waybillId === "string" && ObjectId.isValid(body.waybillId)) {
+      if (await movements.findOne({ waybillId: body.waybillId })) throw new Error("Ennek a menetlevélnek a készpénze már be van vételezve.");
+      doc.waybillId = body.waybillId;
+    }
     if (type.startsWith("exchange")) {
       doc.counterCurrency = currency === "HUF" ? "RON" : "HUF";
       doc.counterAmount = Number(body.counterAmount) || 0;

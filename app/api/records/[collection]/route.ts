@@ -17,6 +17,8 @@ function sanitize(tab: Tab, body: Record<string, unknown>, partial: boolean) {
       continue;
     }
     const raw = body[f.key];
+    // A listában a csatolt fájl tartalma nem utazik (csak a neve) – ha így jön vissza, a tárolt fájl marad.
+    if (f.type === "file" && raw && typeof raw === "object" && (raw as { stored?: boolean }).stored && !(raw as { data?: string }).data) continue;
     out[f.key] = coerce(f, raw);
     if (f.required && (out[f.key] === "" || out[f.key] === null)) throw new Error(`${f.label} megadása kötelező.`);
   }
@@ -60,13 +62,38 @@ async function enforceSingleActiveContact(tab: Tab, company: unknown, exceptId: 
   );
 }
 
-export async function GET(_req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   try {
     if (!(await requireUser())) return unauthorized();
     const tab = getTab((await ctx.params).collection);
     if (!tab) return fail("Ismeretlen kollekció.", 404);
-    const docs = await (await col(tab)).find().sort({ createdAt: -1 }).limit(2000).toArray();
-    return NextResponse.json({ records: docs.map((d) => ({ ...d, _id: String(d._id) })) });
+    const fileFields = tab.fields.filter((f) => f.type === "file");
+
+    // Egy csatolt fájl letöltése: ?file=<rekord azonosító>&field=<mező>
+    const url = new URL(req.url);
+    const fileId = url.searchParams.get("file");
+    if (fileId) {
+      const field = fileFields.find((f) => f.key === url.searchParams.get("field"));
+      if (!field || !ObjectId.isValid(fileId)) return fail("Hiányzó fájl.", 404);
+      const doc = await (await col(tab)).findOne({ _id: new ObjectId(fileId) }, { projection: { [field.key]: 1 } });
+      const file = doc?.[field.key] as { name?: string; data?: string } | undefined;
+      const m = /^data:([^;,]+)[^,]*;base64,(.*)$/.exec(file?.data || "");
+      if (!m) return fail("Hiányzó fájl.", 404);
+      return new Response(Buffer.from(m[2], "base64"), {
+        headers: { "Content-Type": m[1], "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(file?.name || "dokumentum")}`, "Cache-Control": "private, no-store" },
+      });
+    }
+
+    // A listában a fájlok tartalma nem utazik (akár 1,8 MB rekordonként) – csak a nevük.
+    const projection = Object.fromEntries(fileFields.map((f) => [`${f.key}.data`, 0]));
+    const docs = await (await col(tab)).find({}, { projection }).sort({ createdAt: -1 }).limit(2000).toArray();
+    return NextResponse.json({
+      records: docs.map((d) => {
+        const out: Record<string, unknown> = { ...d, _id: String(d._id) };
+        for (const f of fileFields) if (d[f.key] && typeof d[f.key] === "object") out[f.key] = { name: d[f.key].name, stored: true };
+        return out;
+      }),
+    });
   } catch (e) {
     return fail(e);
   }

@@ -22,6 +22,9 @@ type View = "people" | "jaratlap" | "teljesites" | "kimutatas" | "ellenorzes";
 const card = "rounded-[2rem] border border-white bg-white/70 shadow-[0_8px_30px_rgb(0,0,0,0.04)] backdrop-blur-xl";
 const initialsOf = (name: string) => name.split(/\s+/).map((p) => p[0]).slice(0, 2).join("").toUpperCase();
 
+/** Az utoljára letöltött adat a fül memóriájában: visszatéréskor azonnal megjelenik, és a háttérben frissül. */
+const remembered: { payload: Payload | null; text: string } = { payload: null, text: "" };
+
 /** Ilyen gyakran kérdezzük le újra a menetleveleket, amíg a lap látszik. */
 const REFRESH_MS = 15_000;
 
@@ -81,7 +84,8 @@ const fareLabel = (list: Waybill[]) => {
 };
 
 export default function WaybillsClient() {
-  const [data, setData] = useState<Payload | null>(null);
+  const [data, setData] = useState<Payload | null>(() => remembered.payload);
+  const [updatedAt, setUpdatedAt] = useState(() => remembered.payload?.generatedAt || 0);
   const [error, setError] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
@@ -109,10 +113,18 @@ export default function WaybillsClient() {
     let cancelled = false;
     fetch("/api/waybills", { cache: "no-store" })
       .then(async (res) => {
-        const j = await res.json();
+        const text = await res.text();
         if (cancelled) return;
+        const j = JSON.parse(text);
         if (!res.ok) return setError(j.error || "Nem sikerült betölteni a menetleveleket.");
+        setError("");
+        setUpdatedAt(Date.now());
+        // Ha semmi nem változott az előző lekérdezés óta, nem rajzoljuk újra a teljes oldalt.
+        const stable = text.replace(/"generatedAt":\d+/, "");
+        if (remembered.text === stable && remembered.payload) return;
         const payload = j as Payload;
+        remembered.payload = payload;
+        remembered.text = stable;
         const ids = new Set(payload.waybills.map((w) => w._id));
         // Ami az előző lekérdezés óta érkezett: kiemeljük, és szólunk róla.
         if (knownIds.current) {
@@ -512,7 +524,7 @@ export default function WaybillsClient() {
           Élő
         </span>
         <span className="text-xs text-slate-500">
-          Utoljára frissítve: {new Date(data.generatedAt).toLocaleTimeString("hu-HU", { timeZone: "Europe/Budapest" })} · {REFRESH_MS / 1000} másodpercenként magától frissül
+          Utoljára frissítve: {new Date(updatedAt || data.generatedAt).toLocaleTimeString("hu-HU", { timeZone: "Europe/Budapest" })} · {REFRESH_MS / 1000} másodpercenként magától frissül
         </span>
         <button onClick={reload} disabled={refreshing} className={clsx(btnGhost, "ml-auto !px-4 !py-2.5")}>
           <RefreshCw className={clsx("h-3.5 w-3.5", refreshing && "animate-spin")} /> Frissítés

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Lock, Plus, Trash2 } from "lucide-react";
 import { Badge, btnGhost, btnPrimary, fmtMoney, inputClass, Label, Modal } from "./ui";
+import { CashFromWaybills } from "./LiveViews";
 import type { Tone } from "@/lib/modules";
 
 interface Movement {
@@ -75,6 +76,8 @@ export default function CashClient({ currency }: { currency: "HUF" | "RON" }) {
         {stat("Lezáratlan mozgások", data ? String(data.openCount) : "…")}
         {stat("Lezáratlan forgalom", data ? fmtMoney(data.openSum, unit) : "…")}
       </div>
+
+      <CashFromWaybills currency={currency} onBooked={load} />
 
       <div className="mb-5 flex flex-wrap items-center gap-2">
         <div className="inline-flex gap-1 rounded-2xl border border-white bg-white/70 p-1 shadow-sm backdrop-blur">
