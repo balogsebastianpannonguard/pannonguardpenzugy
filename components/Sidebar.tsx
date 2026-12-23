@@ -4,7 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import clsx from "clsx";
-import { CalendarRange, Coins, Contact, CreditCard, FileSignature, Fuel, Landmark, LayoutDashboard, LogOut, Menu, Wallet, X } from "lucide-react";
+import { CalendarRange, ClipboardList, Coins, Contact, CreditCard, FileSignature, Fuel, Landmark, LayoutDashboard, LogOut, Menu, Wallet, X } from "lucide-react";
 import { MODULES } from "@/lib/modules";
 
 const ICONS = { CalendarRange, Coins, Contact, CreditCard, FileSignature, Fuel, Landmark, Wallet } as const;
@@ -59,6 +59,8 @@ export default function Sidebar({ userName, userRole }: { userName: string; user
         {link("/", "Áttekintés", LayoutDashboard)}
         <div className="px-3 pb-1 pt-5 font-mono text-[9px] font-bold uppercase tracking-[0.3em] text-slate-400">Modulok</div>
         {MODULES.map((m, i) => link(`/${m.slug}`, m.title, ICONS[m.icon as keyof typeof ICONS], String(i + 1).padStart(2, "0")))}
+        <div className="px-3 pb-1 pt-5 font-mono text-[9px] font-bold uppercase tracking-[0.3em] text-slate-400">Sofőr app</div>
+        {link("/menetlevelek", "Menetlevelek", ClipboardList, String(MODULES.length + 1).padStart(2, "0"))}
       </nav>
 
       <div className="mt-3 flex items-center gap-3 rounded-2xl border border-white bg-white/70 p-2.5 shadow-sm">
